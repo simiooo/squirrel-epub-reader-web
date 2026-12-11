@@ -75,6 +75,7 @@ interface PdfPageProps {
   baseWidth: number;
   baseHeight: number;
   renderScale: number;
+  isZooming: boolean;
   renderMode: PdfPageRenderMode;
   priority: number;
   isScrolling: boolean;
@@ -95,6 +96,7 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(({
   baseWidth,
   baseHeight,
   renderScale,
+  isZooming,
   renderMode,
   priority,
   isScrolling,
@@ -131,6 +133,8 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(({
   };
 
   const [hasPainted, setHasPainted] = useState(false);
+  const [paintedScale, setPaintedScale] = useState<number | null>(null);
+  const [isRendering, setIsRendering] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [retryToken, setRetryToken] = useState(0);
 
@@ -140,12 +144,15 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(({
     setPrevRenderMode(renderMode);
     if (renderMode === 'release') {
       setHasPainted(false);
+      setPaintedScale(null);
+      setIsRendering(false);
       setErrorMessage(null);
     }
   }
 
   const handleRetry = useCallback(() => {
     renderedKeyRef.current = null;
+    setPaintedScale(null);
     textLayerScaleRef.current = null;
     appliedEyeCareRef.current = null;
     setErrorMessage(null);
@@ -154,7 +161,7 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(({
 
   /** Paints raw source canvas onto the visible display canvas and applies eye-care / scan-enhance */
   const paintFromRawCanvas = useCallback(
-    (source: HTMLCanvasElement, eyeCare: EyeCareSignature): boolean => {
+    (source: HTMLCanvasElement, eyeCare: EyeCareSignature, scale: number): boolean => {
       if (!isMountedRef.current) return false;
       const displayCanvas = canvasRef.current;
       if (!displayCanvas || source.width === 0 || source.height === 0) return false;
@@ -172,6 +179,7 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(({
       applyPdfEyeCareToCanvas(displayCanvas, eyeCare);
       hasBitmapRef.current = true;
       appliedEyeCareRef.current = { ...eyeCare };
+      setPaintedScale(scale);
       setHasPainted(true);
       return true;
     },
@@ -212,12 +220,14 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(({
     textLayerScaleRef.current = null;
     appliedEyeCareRef.current = null;
     hasBitmapRef.current = false;
+    setPaintedScale(null);
   }, [renderMode]);
 
   // Main viewport-gated, race-safe PDF.js render & TextLayer lifecycle
   useEffect(() => {
     // In 'release' or 'keep' (hysteresis band), never start new PDF.js work; abort any prior job.
-    if (renderMode !== 'render') {
+    if (renderMode !== 'render' || isZooming) {
+      setIsRendering(false);
       return;
     }
 
@@ -248,8 +258,9 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(({
       let cancelled = false;
       const rafId = requestAnimationFrame(() => {
         if (cancelled || !isMountedRef.current) return;
-        if (paintFromRawCanvas(cachedEntry.canvas, eyeCareRef.current)) {
+        if (paintFromRawCanvas(cachedEntry.canvas, eyeCareRef.current, renderScale)) {
           renderedKeyRef.current = targetKey;
+          setIsRendering(false);
           setErrorMessage(null);
         }
       });
@@ -267,6 +278,7 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(({
     const controller = new AbortController();
     const { signal } = controller;
     const currentSeq = ++renderSeqRef.current;
+    setIsRendering(true);
 
     const isStale = () =>
       !isMountedRef.current || signal.aborted || currentSeq !== renderSeqRef.current;
@@ -337,7 +349,7 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(({
             ) {
               const latestCached = pageCache?.get(pageNumber, renderScale, actualPixelRatio);
               if (latestCached) {
-                if (!isStale() && paintFromRawCanvas(latestCached.canvas, eyeCareRef.current)) {
+                if (!isStale() && paintFromRawCanvas(latestCached.canvas, eyeCareRef.current, renderScale)) {
                   renderedKeyRef.current = actualKey;
                 }
               } else {
@@ -384,10 +396,14 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(({
 
                 if (isStale()) return;
 
-                if (paintFromRawCanvas(scratchCanvas, eyeCareRef.current)) {
+                if (paintFromRawCanvas(scratchCanvas, eyeCareRef.current, renderScale)) {
                   renderedKeyRef.current = actualKey;
                 }
               }
+            }
+
+            if (!isStale()) {
+              setIsRendering(false);
             }
 
             // Build selectable TextLayer only when scrolling has settled
@@ -427,6 +443,7 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(({
           return;
         }
         const errObj = error instanceof Error ? error : new Error(String(error));
+        setIsRendering(false);
         setErrorMessage(errObj.message);
         onRenderError?.(pageNumber, errObj);
       }
@@ -444,6 +461,7 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(({
     baseWidth,
     baseHeight,
     renderScale,
+    isZooming,
     priority,
     isScrolling,
     coordinator,
@@ -484,7 +502,7 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(({
 
       const cached = pageCache?.get(pageNumber, renderScale, pixelRatio);
       if (cached) {
-        paintFromRawCanvas(cached.canvas, nextEyeCare);
+        paintFromRawCanvas(cached.canvas, nextEyeCare, renderScale);
       } else if (renderMode === 'render') {
         renderedKeyRef.current = null;
         appliedEyeCareRef.current = null;
@@ -541,8 +559,13 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(({
               : undefined,
         }}
       />
-      {renderMode === 'render' && !hasPainted && !errorMessage && (
+      {renderMode === 'render' &&
+        (isZooming || isRendering || !hasPainted || paintedScale !== renderScale) &&
+        !errorMessage && (
         <div
+          className="pdf-page-render-overlay"
+          role="status"
+          aria-live="polite"
           style={{
             position: 'absolute',
             inset: 0,
@@ -552,12 +575,15 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(({
             alignItems: 'center',
             gap: token.marginXS,
             backgroundColor: token.colorBgContainer,
+            color: token.colorText,
             zIndex: 2,
           }}
         >
           <Spin size="small" />
           <Text type="secondary" style={{ fontSize: token.fontSizeSM }}>
-            {t('reader.loadingPage', { page: pageNumber })}
+            {isZooming
+              ? t('reader.optimizingZoom')
+              : t('reader.renderingPage', { page: pageNumber })}
           </Text>
         </div>
       )}

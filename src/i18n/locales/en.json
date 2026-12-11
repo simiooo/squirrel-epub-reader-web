@@ -120,6 +120,8 @@
     "dragToMove": "Drag to reposition",
     "resetWidgetPositions": "Reset floating positions",
     "loadingPage": "Loading page {{page}}...",
+    "optimizingZoom": "Preparing a sharp view...",
+    "renderingPage": "Rendering page {{page}}...",
     "pageRenderFailed": "Failed to render page {{page}}"
   },
   "errors": {

@@ -120,6 +120,8 @@
     "dragToMove": "按住拖动位置",
     "resetWidgetPositions": "重置悬浮位置",
     "loadingPage": "正在加载第 {{page}} 页...",
+    "optimizingZoom": "正在准备清晰画面...",
+    "renderingPage": "正在渲染第 {{page}} 页...",
     "pageRenderFailed": "第 {{page}} 页渲染失败"
   },
   "errors": {

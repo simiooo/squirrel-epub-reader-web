@@ -91,8 +91,8 @@ const KEEP_OFFSET_PAGES = 3;
 const MOUNT_OFFSET_PAGES = KEEP_OFFSET_PAGES + 1;
 /** Keep decoded raw bitmaps in LRU cache within this page margin around viewport */
 const CACHE_KEEP_OFFSET_PAGES = 5;
-/** Debounce delay before rasterizing crisp PDF.js bitmaps after rapid zoom ticks */
-const ZOOM_RENDER_DEBOUNCE_MS = 160;
+/** Wait for a zoom pause before rasterizing crisp PDF.js bitmaps */
+const ZOOM_RENDER_DEBOUNCE_MS = 240;
 /** Debounce delay before persisting default zoom scale to settings store */
 const ZOOM_PERSIST_DEBOUNCE_MS = 300;
 /** Delay after last scroll event before considering scroll settled */
@@ -192,6 +192,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({ book, onClose }) => {
   const wheelPanSyncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const layout = useMemo(() => buildPdfPageLayout(pageInfos, scale), [pageInfos, scale]);
+  const isZooming = Math.abs(scale - renderScale) >= 0.001;
 
   const panXRef = useRef(0);
   const panDragRef = useRef<{
@@ -891,6 +892,50 @@ export const PdfReader: React.FC<PdfReaderProps> = ({ book, onClose }) => {
     }
   }, [buildProgressSnapshot, cancelProgrammaticUnlock, updateVisibleRangeAndPrune]);
 
+  const commitZoomRender = useCallback(() => {
+    if (zoomRenderTimerRef.current) {
+      clearTimeout(zoomRenderTimerRef.current);
+      zoomRenderTimerRef.current = null;
+    }
+
+    const nextScale = scaleRef.current;
+    setRenderScale((prev) => (Math.abs(prev - nextScale) < 0.001 ? prev : nextScale));
+    pageCacheRef.current?.pruneOtherScales(nextScale);
+
+    const el = scrollContainerRef.current;
+    const latestLayout = committedLayoutRef.current;
+    if (el && latestLayout.pageCount > 0) {
+      const settledRange = computeVisiblePageRange(
+        latestLayout,
+        el.scrollTop,
+        el.clientHeight || window.innerHeight
+      );
+      updateVisibleRangeAndPrune(settledRange, true);
+    }
+  }, [updateVisibleRangeAndPrune]);
+
+  // Releasing Ctrl/Meta starts the final wheel-zoom render without waiting for the idle timer.
+  useEffect(() => {
+    const handleKeyUp = (event: KeyboardEvent) => {
+      if ((event.key === 'Control' || event.key === 'Meta') && zoomRenderTimerRef.current) {
+        commitZoomRender();
+      }
+    };
+
+    window.addEventListener('keyup', handleKeyUp);
+    return () => {
+      window.removeEventListener('keyup', handleKeyUp);
+      if (zoomRenderTimerRef.current) {
+        clearTimeout(zoomRenderTimerRef.current);
+        zoomRenderTimerRef.current = null;
+      }
+      if (zoomPersistTimerRef.current) {
+        clearTimeout(zoomPersistTimerRef.current);
+        zoomPersistTimerRef.current = null;
+      }
+    };
+  }, [commitZoomRender]);
+
   const applyZoomScale = useCallback(
     (nextRawScale: number, focal?: { viewportX?: number; viewportY?: number }) => {
       const nextScale = clampPdfScale(nextRawScale, 1.0);
@@ -969,26 +1014,11 @@ export const PdfReader: React.FC<PdfReaderProps> = ({ book, onClose }) => {
       // Immediate visual zoom via GPU-scaled canvas CSS dimensions
       setScale(nextScale);
 
-      // Debounce crisp PDF.js re-rasterization so rapid wheel/pinch zoom renders once
+      // Keep the last crisp canvas untouched until the zoom gesture has settled.
       if (zoomRenderTimerRef.current) {
         clearTimeout(zoomRenderTimerRef.current);
       }
-      zoomRenderTimerRef.current = setTimeout(() => {
-        zoomRenderTimerRef.current = null;
-        setRenderScale(nextScale);
-        pageCacheRef.current?.pruneOtherScales(nextScale);
-
-        const el = scrollContainerRef.current;
-        const latestLayout = committedLayoutRef.current;
-        if (el && latestLayout.pageCount > 0) {
-          const settledRange = computeVisiblePageRange(
-            latestLayout,
-            el.scrollTop,
-            el.clientHeight || window.innerHeight
-          );
-          updateVisibleRangeAndPrune(settledRange, true);
-        }
-      }, ZOOM_RENDER_DEBOUNCE_MS);
+      zoomRenderTimerRef.current = setTimeout(commitZoomRender, ZOOM_RENDER_DEBOUNCE_MS);
 
       // Debounce persisting default zoom scale to settings store / localStorage
       if (zoomPersistTimerRef.current) {
@@ -999,7 +1029,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({ book, onClose }) => {
         setPdfDefaultScale(nextScale);
       }, ZOOM_PERSIST_DEBOUNCE_MS);
     },
-    [applyPanX, setPdfDefaultScale, updateVisibleRangeAndPrune]
+    [applyPanX, commitZoomRender, setPdfDefaultScale]
   );
 
   const handleZoomIn = useCallback(() => {
@@ -1327,6 +1357,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({ book, onClose }) => {
               baseWidth={pageInfo.viewport.width}
               baseHeight={pageInfo.viewport.height}
               renderScale={renderScale}
+              isZooming={isZooming}
               renderMode={renderMode}
               priority={priority}
               isScrolling={isScrolling}
@@ -1349,6 +1380,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({ book, onClose }) => {
     layout,
     scale,
     renderScale,
+    isZooming,
     visibleRange.start,
     visibleRange.end,
     isScrolling,
