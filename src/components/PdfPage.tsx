@@ -524,6 +524,11 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(({
     paintFromRawCanvas,
   ]);
 
+  const showRenderStatus =
+    renderMode === 'render' &&
+    (isRendering || !hasPainted || (!isZooming && paintedScale !== renderScale)) &&
+    !errorMessage;
+
   return (
     <div
       className={`pdf-page-surface${className ? ` ${className}` : ''}`}
@@ -559,22 +564,35 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(({
               : undefined,
         }}
       />
-      {renderMode === 'render' &&
-        (isRendering || !hasPainted || (!isZooming && paintedScale !== renderScale)) &&
-        !errorMessage && (
+      {showRenderStatus && (
         <div
           className="pdf-page-render-overlay"
           role="status"
           aria-live="polite"
           style={{
             position: 'absolute',
-            inset: 0,
+            ...(hasPainted
+              ? {
+                  top: '50%',
+                  left: '50%',
+                  transform: 'translate(-50%, -50%)',
+                  flexDirection: 'row' as const,
+                  padding: `${token.paddingXS} ${token.paddingSM}`,
+                  borderRadius: token.borderRadiusLG,
+                  backgroundColor: token.colorBgElevated,
+                  border: `1px solid ${token.colorBorderSecondary}`,
+                  boxShadow: 'var(--reader-shadow-floating)',
+                  pointerEvents: 'none' as const,
+                }
+              : {
+                  inset: 0,
+                  flexDirection: 'column' as const,
+                  backgroundColor: token.colorBgContainer,
+                }),
             display: 'flex',
-            flexDirection: 'column',
             justifyContent: 'center',
             alignItems: 'center',
             gap: token.marginXS,
-            backgroundColor: token.colorBgContainer,
             color: token.colorText,
             zIndex: 2,
           }}
