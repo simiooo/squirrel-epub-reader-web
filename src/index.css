@@ -1,5 +1,8 @@
 body {
   margin: 0;
+  background-color: var(--antd-color-bg-layout, #EFE9DD);
+  color: var(--antd-color-text, #3A3028);
+  transition: background-color 0.22s ease, color 0.22s ease;
 }
 
 #root {

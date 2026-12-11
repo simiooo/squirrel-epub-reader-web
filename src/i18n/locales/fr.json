@@ -59,7 +59,27 @@
     "chapterNotFound": "Chapitre cible non trouvé",
     "toc": "Table des Matières",
     "noToc": "Pas de Table des Matières",
-    "page": "Page"
+    "page": "Page",
+    "theme": "Thème de lecture",
+    "themes": {
+      "paper": "Papier",
+      "light": "Doux",
+      "sage": "Sauge",
+      "dark": "Nuit"
+    },
+    "pdfEyeCare": "Confort visuel PDF",
+    "pdfColorTheme": "Suivre le thème",
+    "pdfColorOriginal": "Original",
+    "pdfScanEnhance": "Amélioration PDF scanné",
+    "pdfScanAuto": "Auto",
+    "pdfScanStrong": "Fort",
+    "pdfScanOff": "Désactivé",
+    "pdfDragControl": "Mode d'interaction",
+    "pdfPanMode": "Déplacer la vue",
+    "pdfSelectMode": "Sélectionner texte",
+    "pdfSwitchToSelect": "Mode déplacement actif (cliquer pour sélectionner le texte)",
+    "pdfSwitchToPan": "Sélection de texte active (cliquer pour déplacer la vue)",
+    "pdfCenterReset": "Recentrer horizontalement"
   },
   "gesture": {
     "title": "Contrôle par Gestes",

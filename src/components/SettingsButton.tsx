@@ -30,6 +30,8 @@ import {
   PDF_SCALE_MAX,
   PDF_SCALE_STEP,
   type EpubThemeId,
+  type PdfColorMode,
+  type PdfScanEnhanceMode,
 } from '../stores/readerSettingsStore';
 import { READER_THEME_SWATCHES } from '../theme/appTheme';
 
@@ -55,6 +57,8 @@ export const SettingsButton: React.FC<SettingsButtonProps> = ({ onCloudSyncCompl
   const setEpubLineHeight = useReaderSettingsStore((state) => state.setEpubLineHeight);
   const setEpubContentWidth = useReaderSettingsStore((state) => state.setEpubContentWidth);
   const setPdfDefaultScale = useReaderSettingsStore((state) => state.setPdfDefaultScale);
+  const setPdfColorMode = useReaderSettingsStore((state) => state.setPdfColorMode);
+  const setPdfScanEnhance = useReaderSettingsStore((state) => state.setPdfScanEnhance);
   const resetReaderSettings = useReaderSettingsStore((state) => state.resetSettings);
 
   const handleCloudSyncComplete = () => {
@@ -221,6 +225,39 @@ export const SettingsButton: React.FC<SettingsButtonProps> = ({ onCloudSyncCompl
                   onChange={setPdfDefaultScale}
                 />
               </div>
+
+              <div>
+                <Text type="secondary" style={{ fontSize: 12, display: 'block', marginBottom: 6 }}>
+                  {t('reader.pdfEyeCare')}
+                </Text>
+                <Segmented
+                  block
+                  value={readerSettings.pdfColorMode}
+                  onChange={(val) => setPdfColorMode(val as PdfColorMode)}
+                  options={[
+                    { label: t('reader.pdfColorTheme'), value: 'theme' },
+                    { label: t('reader.pdfColorOriginal'), value: 'original' },
+                  ]}
+                />
+              </div>
+
+              {readerSettings.pdfColorMode === 'theme' && (
+                <div>
+                  <Text type="secondary" style={{ fontSize: 12, display: 'block', marginBottom: 6 }}>
+                    {t('reader.pdfScanEnhance')}
+                  </Text>
+                  <Segmented
+                    block
+                    value={readerSettings.pdfScanEnhance}
+                    onChange={(val) => setPdfScanEnhance(val as PdfScanEnhanceMode)}
+                    options={[
+                      { label: t('reader.pdfScanAuto'), value: 'auto' },
+                      { label: t('reader.pdfScanStrong'), value: 'strong' },
+                      { label: t('reader.pdfScanOff'), value: 'off' },
+                    ]}
+                  />
+                </div>
+              )}
 
               <Button icon={<UndoOutlined />} onClick={resetReaderSettings} block>
                 {t('reader.resetSettings')}

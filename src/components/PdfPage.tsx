@@ -6,6 +6,12 @@ import type { PDFPageProxy, RenderTask } from 'pdfjs-dist';
 import * as pdfjsLib from 'pdfjs-dist';
 import 'pdfjs-dist/web/pdf_viewer.css';
 import type { PdfPageCacheManager } from '../utils/pdfPageCache';
+import type {
+  EpubThemeId,
+  PdfColorMode,
+  PdfScanEnhanceMode,
+} from '../stores/readerSettingsStore';
+import { applyPdfEyeCareToCanvas } from '../utils/pdfImageProcessor';
 
 const { Text } = Typography;
 
@@ -20,6 +26,9 @@ interface PdfPageProps {
   scale: number;
   pdfDocument: PdfDocumentSource | null;
   pageCache?: PdfPageCacheManager;
+  themeId: EpubThemeId;
+  pdfColorMode: PdfColorMode;
+  pdfScanEnhance: PdfScanEnhanceMode;
   onRenderError?: (pageNumber: number, error: Error) => void;
   className?: string;
 }
@@ -31,6 +40,9 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(({
   scale,
   pdfDocument,
   pageCache,
+  themeId,
+  pdfColorMode,
+  pdfScanEnhance,
   onRenderError,
   className,
 }) => {
@@ -38,10 +50,22 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(({
   const { token } = antdTheme.useToken();
 
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const rawCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const textLayerRef = useRef<HTMLDivElement>(null);
   const renderTaskRef = useRef<RenderTask | null>(null);
   const textLayerInstanceRef = useRef<pdfjsLib.TextLayer | null>(null);
   const renderSeqRef = useRef(0);
+
+  const eyeCareRef = useRef({
+    themeId,
+    colorMode: pdfColorMode,
+    scanEnhance: pdfScanEnhance,
+  });
+  eyeCareRef.current = {
+    themeId,
+    colorMode: pdfColorMode,
+    scanEnhance: pdfScanEnhance,
+  };
 
   const [isLoading, setIsLoading] = useState(true);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -51,6 +75,65 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(({
     setErrorMessage(null);
     setRetryToken((prev) => prev + 1);
   }, []);
+
+  /**
+   * Copies the raw PDF.js bitmap onto the display canvas and runs the eye-care
+   * / scanned-PDF pixel processor without re-invoking PDF.js.
+   */
+  const paintDisplayCanvas = useCallback(
+    (
+      source: HTMLCanvasElement,
+      cssWidth: number,
+      cssHeight: number,
+      eyeCare: { themeId: EpubThemeId; colorMode: PdfColorMode; scanEnhance: PdfScanEnhanceMode }
+    ) => {
+      const displayCanvas = canvasRef.current;
+      if (!displayCanvas || source.width === 0 || source.height === 0) return;
+
+      displayCanvas.width = source.width;
+      displayCanvas.height = source.height;
+      displayCanvas.style.width = `${cssWidth}px`;
+      displayCanvas.style.height = `${cssHeight}px`;
+
+      const ctx = displayCanvas.getContext('2d', { willReadFrequently: true });
+      if (!ctx) return;
+
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.clearRect(0, 0, displayCanvas.width, displayCanvas.height);
+      ctx.drawImage(source, 0, 0);
+
+      applyPdfEyeCareToCanvas(displayCanvas, eyeCare);
+    },
+    []
+  );
+
+  // Release offscreen raw bitmap on unmount
+  useEffect(() => {
+    return () => {
+      if (rawCanvasRef.current) {
+        rawCanvasRef.current.width = 0;
+        rawCanvasRef.current.height = 0;
+        rawCanvasRef.current = null;
+      }
+    };
+  }, []);
+
+  // Re-apply eye-care / scan-enhance immediately when user switches theme or PDF mode
+  useEffect(() => {
+    if (isLoading || errorMessage) return;
+    const raw = rawCanvasRef.current;
+    const display = canvasRef.current;
+    if (!raw || !display || raw.width === 0 || raw.height === 0) return;
+
+    const cssWidth = parseFloat(display.style.width) || width;
+    const cssHeight = parseFloat(display.style.height) || height;
+
+    paintDisplayCanvas(raw, cssWidth, cssHeight, {
+      themeId,
+      colorMode: pdfColorMode,
+      scanEnhance: pdfScanEnhance,
+    });
+  }, [themeId, pdfColorMode, pdfScanEnhance, isLoading, errorMessage, width, height, paintDisplayCanvas]);
 
   useEffect(() => {
     if (!pdfDocument || width <= 0 || height <= 0) {
@@ -115,39 +198,43 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(({
         const cssWidth = viewport.width;
         const cssHeight = viewport.height;
 
-        // Try fast-path bitmap cache first
+        if (!rawCanvasRef.current) {
+          rawCanvasRef.current = document.createElement('canvas');
+        }
+        const rawCanvas = rawCanvasRef.current;
+
+        // Try fast-path raw bitmap cache first
         const cached = pageCache?.get(pageNumber, fitScale, pixelRatio);
         if (cached) {
-          canvas.width = cached.canvas.width;
-          canvas.height = cached.canvas.height;
-          canvas.style.width = `${cssWidth}px`;
-          canvas.style.height = `${cssHeight}px`;
-
-          const ctx = canvas.getContext('2d');
-          if (ctx) {
-            ctx.setTransform(1, 0, 0, 1, 0, 0);
-            ctx.clearRect(0, 0, canvas.width, canvas.height);
-            ctx.drawImage(cached.canvas, 0, 0);
+          rawCanvas.width = cached.canvas.width;
+          rawCanvas.height = cached.canvas.height;
+          const rawCtx = rawCanvas.getContext('2d', { willReadFrequently: true });
+          if (rawCtx) {
+            rawCtx.setTransform(1, 0, 0, 1, 0, 0);
+            rawCtx.clearRect(0, 0, rawCanvas.width, rawCanvas.height);
+            rawCtx.drawImage(cached.canvas, 0, 0);
           }
         } else {
           const physicalWidth = Math.max(1, Math.floor(cssWidth * pixelRatio));
           const physicalHeight = Math.max(1, Math.floor(cssHeight * pixelRatio));
 
-          canvas.width = physicalWidth;
-          canvas.height = physicalHeight;
-          canvas.style.width = `${cssWidth}px`;
-          canvas.style.height = `${cssHeight}px`;
+          rawCanvas.width = physicalWidth;
+          rawCanvas.height = physicalHeight;
 
-          const ctx = canvas.getContext('2d');
-          if (!ctx) {
+          const rawCtx = rawCanvas.getContext('2d', { willReadFrequently: true });
+          if (!rawCtx) {
             throw new Error('Failed to acquire 2D canvas context');
           }
 
-          ctx.setTransform(pixelRatio, 0, 0, pixelRatio, 0, 0);
+          // Fill clean white base so transparent PDFs render predictably before eye-care mapping
+          rawCtx.setTransform(1, 0, 0, 1, 0, 0);
+          rawCtx.fillStyle = '#FFFFFF';
+          rawCtx.fillRect(0, 0, physicalWidth, physicalHeight);
+          rawCtx.setTransform(pixelRatio, 0, 0, pixelRatio, 0, 0);
 
           const task = page.render({
-            canvasContext: ctx,
-            canvas,
+            canvasContext: rawCtx,
+            canvas: rawCanvas,
             viewport,
           });
           renderTaskRef.current = task;
@@ -159,8 +246,12 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(({
             return;
           }
 
-          pageCache?.set(pageNumber, fitScale, pixelRatio, canvas, cssWidth, cssHeight);
+          // Store clean raw bitmap in LRU cache so theme/filter toggles are instantaneous
+          pageCache?.set(pageNumber, fitScale, pixelRatio, rawCanvas, cssWidth, cssHeight);
         }
+
+        // Paint eye-care / scan-enhanced bitmap to visible canvas in one shot (no white flash)
+        paintDisplayCanvas(rawCanvas, cssWidth, cssHeight, eyeCareRef.current);
 
         // Render selectable text layer
         textLayerEl.innerHTML = '';
@@ -239,7 +330,7 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(({
       }
       textLayerEl.innerHTML = '';
     };
-  }, [pageNumber, width, height, scale, pdfDocument, pageCache, onRenderError, retryToken]);
+  }, [pageNumber, width, height, scale, pdfDocument, pageCache, onRenderError, retryToken, paintDisplayCanvas]);
 
   return (
     <div
@@ -250,8 +341,9 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(({
         position: 'relative',
         backgroundColor: token.colorBgContainer,
         boxShadow: token.boxShadow,
-        margin: '0 auto 16px',
+        margin: 0,
         overflow: 'hidden',
+        borderRadius: 2,
       }}
     >
       <canvas

@@ -42,10 +42,10 @@ interface FloatingWidgetProps {
 }
 
 function isInteractiveTarget(target: EventTarget | null): boolean {
-  if (!(target instanceof HTMLElement)) return false;
+  if (!(target instanceof Element)) return false;
   return Boolean(
     target.closest(
-      'button, a, input, textarea, select, [role="slider"], .ant-slider, .ant-segmented, .ant-input-number, .ant-tree, [data-no-drag="true"]'
+      'button, a, input, textarea, select, [role="slider"], .ant-slider, .ant-segmented, .ant-input-number, .ant-input-affix-wrapper, .ant-tree, [data-no-drag="true"]'
     )
   );
 }
@@ -140,6 +140,20 @@ export const FloatingWidget: React.FC<FloatingWidgetProps> = ({
   });
 
   const lastDraggedAtRef = useRef(0);
+  const cleanupWindowListenersRef = useRef<(() => void) | null>(null);
+
+  const detachWindowListeners = useCallback(() => {
+    if (cleanupWindowListenersRef.current) {
+      cleanupWindowListenersRef.current();
+      cleanupWindowListenersRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      detachWindowListeners();
+    };
+  }, [detachWindowListeners]);
 
   const syncPositionToViewport = useCallback(() => {
     const el = containerRef.current;
@@ -181,39 +195,7 @@ export const FloatingWidget: React.FC<FloatingWidgetProps> = ({
     };
   }, [syncPositionToViewport]);
 
-  const startDrag = useCallback(
-    (e: React.PointerEvent<HTMLElement>, allowOnButtons = false) => {
-      if (e.button !== 0 && e.pointerType === 'mouse') return;
-      if (!allowOnButtons && isInteractiveTarget(e.target)) return;
-
-      const el = containerRef.current;
-      if (!el) return;
-
-      onBringToFront?.();
-
-      const rect = el.getBoundingClientRect();
-      dragStateRef.current = {
-        active: true,
-        pointerId: e.pointerId,
-        startClientX: e.clientX,
-        startClientY: e.clientY,
-        originX: rect.left,
-        originY: rect.top,
-        moved: false,
-        width: rect.width,
-        height: rect.height,
-      };
-
-      try {
-        el.setPointerCapture(e.pointerId);
-      } catch {
-        // Ignore if pointer capture is unavailable
-      }
-    },
-    [onBringToFront]
-  );
-
-  const handlePointerMove = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
+  const handleWindowPointerMove = useCallback((e: PointerEvent) => {
     const drag = dragStateRef.current;
     if (!drag.active || drag.pointerId !== e.pointerId) return;
 
@@ -224,6 +206,7 @@ export const FloatingWidget: React.FC<FloatingWidgetProps> = ({
       if (Math.hypot(dx, dy) < DRAG_THRESHOLD_PX) return;
       drag.moved = true;
       setIsDragging(true);
+      window.getSelection()?.removeAllRanges();
     }
 
     const maxX = Math.max(SAFE_MARGIN, window.innerWidth - drag.width - SAFE_MARGIN);
@@ -235,20 +218,11 @@ export const FloatingWidget: React.FC<FloatingWidgetProps> = ({
   }, []);
 
   const finishDrag = useCallback(
-    (e: React.PointerEvent<HTMLDivElement>) => {
+    (e: PointerEvent) => {
       const drag = dragStateRef.current;
       if (!drag.active || drag.pointerId !== e.pointerId) return;
 
-      const el = containerRef.current;
-      if (el) {
-        try {
-          if (el.hasPointerCapture(e.pointerId)) {
-            el.releasePointerCapture(e.pointerId);
-          }
-        } catch {
-          // ignore
-        }
-      }
+      detachWindowListeners();
 
       const wasMoved = drag.moved;
       drag.active = false;
@@ -280,7 +254,49 @@ export const FloatingWidget: React.FC<FloatingWidgetProps> = ({
         onPositionChange(ratio.xRatio, ratio.yRatio);
       }
     },
-    [onPositionChange]
+    [detachWindowListeners, onPositionChange]
+  );
+
+  const startDrag = useCallback(
+    (e: React.PointerEvent<HTMLElement>, allowOnButtons = false) => {
+      if (e.button !== 0 && e.pointerType === 'mouse') return;
+      if (!allowOnButtons && isInteractiveTarget(e.target)) return;
+
+      const el = containerRef.current;
+      if (!el) return;
+
+      onBringToFront?.();
+      detachWindowListeners();
+
+      const rect = el.getBoundingClientRect();
+      dragStateRef.current = {
+        active: true,
+        pointerId: e.pointerId,
+        startClientX: e.clientX,
+        startClientY: e.clientY,
+        originX: rect.left,
+        originY: rect.top,
+        moved: false,
+        width: rect.width,
+        height: rect.height,
+      };
+
+      // Track on window without setPointerCapture on pointerdown so child <button>
+      // elements still receive native click events when movement stays below threshold.
+      const onMove = (ev: PointerEvent) => handleWindowPointerMove(ev);
+      const onUp = (ev: PointerEvent) => finishDrag(ev);
+
+      window.addEventListener('pointermove', onMove, { passive: true });
+      window.addEventListener('pointerup', onUp);
+      window.addEventListener('pointercancel', onUp);
+
+      cleanupWindowListenersRef.current = () => {
+        window.removeEventListener('pointermove', onMove);
+        window.removeEventListener('pointerup', onUp);
+        window.removeEventListener('pointercancel', onUp);
+      };
+    },
+    [detachWindowListeners, finishDrag, handleWindowPointerMove, onBringToFront]
   );
 
   const handleClickCapture = useCallback((e: React.MouseEvent<HTMLDivElement>) => {
@@ -356,11 +372,12 @@ export const FloatingWidget: React.FC<FloatingWidgetProps> = ({
       role="region"
       aria-label={ariaLabel}
       onClickCapture={handleClickCapture}
+      onDragStart={(e) => e.preventDefault()}
       onPointerDown={(e) => {
         if (mode === 'collapsed') {
           startDrag(e, true);
         } else if (
-          e.target instanceof HTMLElement &&
+          e.target instanceof Element &&
           e.target.closest('[data-drag-handle="true"]')
         ) {
           startDrag(e, false);
@@ -368,9 +385,6 @@ export const FloatingWidget: React.FC<FloatingWidgetProps> = ({
           onBringToFront?.();
         }
       }}
-      onPointerMove={handlePointerMove}
-      onPointerUp={finishDrag}
-      onPointerCancel={finishDrag}
       className={`floating-widget-shell ${isDragging ? 'is-dragging' : ''}`}
       style={{
         position: 'fixed',

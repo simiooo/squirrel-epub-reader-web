@@ -11,6 +11,7 @@ import {
   InputNumber,
   Divider,
   Empty,
+  Segmented,
   theme,
   Tree,
 } from 'antd';
@@ -28,6 +29,10 @@ import {
   RightOutlined,
   AimOutlined,
   BookOutlined,
+  CheckOutlined,
+  DragOutlined,
+  SelectOutlined,
+  BorderHorizontalOutlined,
 } from '@ant-design/icons';
 import { VList, type VListHandle } from 'virtua';
 import { createPdfParser, type PdfParser } from '../utils/pdfParser';
@@ -42,7 +47,11 @@ import {
   PDF_SCALE_MAX,
   PDF_SCALE_STEP,
   clampPdfScale,
+  type EpubThemeId,
+  type PdfColorMode,
+  type PdfScanEnhanceMode,
 } from '../stores/readerSettingsStore';
+import { READER_THEME_SWATCHES } from '../theme/appTheme';
 import {
   createProgressPersister,
   resolveRestoredPdfState,
@@ -73,6 +82,7 @@ const PAGE_GAP = 16;
 const LIST_TOP_PADDING = 28;
 const EAGER_VIEWPORT_BATCH_SIZE = 24;
 const ZOOM_PRESETS = [0.75, 1.0, 1.25, 1.5, 2.0];
+const THEME_LIST: EpubThemeId[] = ['paper', 'light', 'sage', 'dark'];
 
 function computeScrollOffsetForAnchor(
   pageInfos: PageInfo[],
@@ -151,12 +161,17 @@ export const PdfReader: React.FC<PdfReaderProps> = ({ book, onClose }) => {
   const { token } = useToken();
 
   const readerSettings = useReaderSettingsStore((state) => state.settings);
+  const setEpubTheme = useReaderSettingsStore((state) => state.setEpubTheme);
   const setPdfDefaultScale = useReaderSettingsStore((state) => state.setPdfDefaultScale);
+  const setPdfColorMode = useReaderSettingsStore((state) => state.setPdfColorMode);
+  const setPdfScanEnhance = useReaderSettingsStore((state) => state.setPdfScanEnhance);
   const setTocWidgetMode = useReaderSettingsStore((state) => state.setTocWidgetMode);
   const setTocWidgetPosition = useReaderSettingsStore((state) => state.setTocWidgetPosition);
   const setControlWidgetMode = useReaderSettingsStore((state) => state.setControlWidgetMode);
   const setControlWidgetPosition = useReaderSettingsStore((state) => state.setControlWidgetPosition);
   const resetFloatingPositions = useReaderSettingsStore((state) => state.resetFloatingPositions);
+
+  const activeSwatch = READER_THEME_SWATCHES[readerSettings.epubTheme] ?? READER_THEME_SWATCHES.paper;
 
   const [pdfData, setPdfData] = useState<ParsedPdf | null>(null);
   const [pdfDocumentSource, setPdfDocumentSource] = useState<PdfDocumentSource | null>(null);
@@ -173,9 +188,13 @@ export const PdfReader: React.FC<PdfReaderProps> = ({ book, onClose }) => {
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [outlineSearch, setOutlineSearch] = useState('');
   const [activeWidget, setActiveWidget] = useState<'toc' | 'control'>('control');
+  const [interactionMode, setInteractionMode] = useState<'pan' | 'select'>('pan');
+  const [isPanning, setIsPanning] = useState(false);
+  const [panXDisplay, setPanXDisplay] = useState(0);
 
   const vlistRef = useRef<VListHandle>(null);
   const contentRef = useRef<HTMLDivElement>(null);
+  const viewportRef = useRef<HTMLDivElement>(null);
 
   const pageInfosRef = useRef<PageInfo[]>([]);
   const pdfDataRef = useRef<ParsedPdf | null>(null);
@@ -187,6 +206,170 @@ export const PdfReader: React.FC<PdfReaderProps> = ({ book, onClose }) => {
   const pendingInitialRestoreRef = useRef<PdfPositionAnchor | null>(null);
   const pendingZoomAnchorRef = useRef<PdfPositionAnchor | null>(null);
   const persisterRef = useRef(createProgressPersister(saveProgress, 350));
+
+  const panXRef = useRef(0);
+  const panDragRef = useRef<{
+    active: boolean;
+    pointerId: number;
+    startClientX: number;
+    startClientY: number;
+    originPanX: number;
+    originScrollOffset: number;
+    moved: boolean;
+  }>({
+    active: false,
+    pointerId: -1,
+    startClientX: 0,
+    startClientY: 0,
+    originPanX: 0,
+    originScrollOffset: 0,
+    moved: false,
+  });
+  const panCleanupRef = useRef<(() => void) | null>(null);
+
+  const getMaxPanX = useCallback((forScale: number): number => {
+    const viewportW = contentRef.current?.clientWidth ?? window.innerWidth;
+    const currentInfo = pageInfosRef.current[Math.max(0, positionRef.current.page - 1)];
+    const pageW = (currentInfo?.viewport.width ?? 600) * forScale;
+    const minVisible = Math.min(160, pageW * 0.35);
+    const hardLimit = Math.max(0, (viewportW + pageW) / 2 - minVisible);
+    const comfortableLimit = Math.max(0, (pageW - viewportW) / 2) + viewportW * 0.42;
+    return Math.round(Math.min(hardLimit, comfortableLimit));
+  }, []);
+
+  const applyPanX = useCallback(
+    (nextRawPanX: number, options?: { syncState?: boolean; forScale?: number }) => {
+      const maxPan = getMaxPanX(options?.forScale ?? scaleRef.current);
+      const clamped = Math.round(Math.min(maxPan, Math.max(-maxPan, nextRawPanX)));
+      panXRef.current = clamped;
+      contentRef.current?.style.setProperty('--pdf-pan-x', `${clamped}px`);
+      if (options?.syncState) {
+        setPanXDisplay((prev) => (prev === clamped ? prev : clamped));
+      }
+      return clamped;
+    },
+    [getMaxPanX]
+  );
+
+  const resetPanX = useCallback(() => {
+    applyPanX(0, { syncState: true });
+  }, [applyPanX]);
+
+  // Keep horizontal pan within viewport bounds on window resize & clean up listeners on unmount
+  useEffect(() => {
+    const handleResize = () => {
+      if (panXRef.current !== 0) {
+        applyPanX(panXRef.current, { syncState: true });
+      }
+    };
+    window.addEventListener('resize', handleResize);
+    return () => {
+      window.removeEventListener('resize', handleResize);
+      if (panCleanupRef.current) {
+        panCleanupRef.current();
+        panCleanupRef.current = null;
+      }
+    };
+  }, [applyPanX]);
+
+  const handleViewportPointerDown = useCallback(
+    (e: React.PointerEvent<HTMLDivElement>) => {
+      if (!e.isPrimary) return;
+
+      const isMiddleMouse = e.pointerType === 'mouse' && e.button === 1;
+      const isLeftOrTouch = e.pointerType !== 'mouse' || e.button === 0;
+      const allowPan = interactionMode === 'pan' ? isLeftOrTouch || isMiddleMouse : isMiddleMouse || (isLeftOrTouch && e.altKey);
+
+      if (!allowPan) return;
+
+      // Do not hijack buttons, inputs, links, or native vertical scrollbar
+      if (
+        e.target instanceof Element &&
+        e.target.closest('button, a, input, textarea, select, [role="button"]')
+      ) {
+        return;
+      }
+
+      const vlistEl = viewportRef.current?.firstElementChild;
+      if (vlistEl instanceof HTMLElement) {
+        const rect = vlistEl.getBoundingClientRect();
+        if (e.clientX >= rect.left + vlistEl.clientWidth) {
+          return;
+        }
+      }
+
+      if (isMiddleMouse) {
+        e.preventDefault();
+      }
+
+      if (panCleanupRef.current) {
+        panCleanupRef.current();
+        panCleanupRef.current = null;
+      }
+
+      panDragRef.current = {
+        active: true,
+        pointerId: e.pointerId,
+        startClientX: e.clientX,
+        startClientY: e.clientY,
+        originPanX: panXRef.current,
+        originScrollOffset: vlistRef.current?.scrollOffset ?? 0,
+        moved: false,
+      };
+
+      const onPointerMove = (ev: PointerEvent) => {
+        const drag = panDragRef.current;
+        if (!drag.active || drag.pointerId !== ev.pointerId) return;
+
+        const dx = ev.clientX - drag.startClientX;
+        const dy = ev.clientY - drag.startClientY;
+
+        if (!drag.moved) {
+          if (Math.hypot(dx, dy) < 3) return;
+          drag.moved = true;
+          setIsPanning(true);
+          window.getSelection()?.removeAllRanges();
+        }
+
+        applyPanX(drag.originPanX + dx);
+
+        if (vlistRef.current) {
+          const nextScroll = Math.max(0, drag.originScrollOffset - dy);
+          vlistRef.current.scrollTo(nextScroll);
+        }
+      };
+
+      const onPointerUp = (ev: PointerEvent) => {
+        const drag = panDragRef.current;
+        if (!drag.active || drag.pointerId !== ev.pointerId) return;
+
+        drag.active = false;
+        const wasMoved = drag.moved;
+        drag.moved = false;
+
+        if (panCleanupRef.current) {
+          panCleanupRef.current();
+          panCleanupRef.current = null;
+        }
+
+        if (wasMoved) {
+          setIsPanning(false);
+          setPanXDisplay(panXRef.current);
+        }
+      };
+
+      window.addEventListener('pointermove', onPointerMove, { passive: true });
+      window.addEventListener('pointerup', onPointerUp);
+      window.addEventListener('pointercancel', onPointerUp);
+
+      panCleanupRef.current = () => {
+        window.removeEventListener('pointermove', onPointerMove);
+        window.removeEventListener('pointerup', onPointerUp);
+        window.removeEventListener('pointercancel', onPointerUp);
+      };
+    },
+    [interactionMode, applyPanX]
+  );
 
   useEffect(() => {
     pageInfosRef.current = pageInfos;
@@ -569,12 +752,20 @@ export const PdfReader: React.FC<PdfReaderProps> = ({ book, onClose }) => {
   const applyZoomScale = useCallback(
     (nextRawScale: number) => {
       const nextScale = clampPdfScale(nextRawScale, 1.0);
-      if (Math.abs(nextScale - scaleRef.current) < 0.001) return;
+      const prevScale = scaleRef.current;
+      if (Math.abs(nextScale - prevScale) < 0.001) return;
 
       const currentAnchor = { ...positionRef.current };
       pendingZoomAnchorRef.current = currentAnchor;
       isProgrammaticScrollRef.current = true;
       scaleRef.current = nextScale;
+
+      if (panXRef.current !== 0 && prevScale > 0) {
+        applyPanX(panXRef.current * (nextScale / prevScale), {
+          syncState: true,
+          forScale: nextScale,
+        });
+      }
 
       setScale(nextScale);
       setPdfDefaultScale(nextScale);
@@ -590,7 +781,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({ book, onClose }) => {
         }
       }
     },
-    [buildProgressSnapshot, setPdfDefaultScale]
+    [applyPanX, buildProgressSnapshot, setPdfDefaultScale]
   );
 
   const handleZoomIn = useCallback(() => {
@@ -602,16 +793,18 @@ export const PdfReader: React.FC<PdfReaderProps> = ({ book, onClose }) => {
   }, [applyZoomScale]);
 
   const handleZoomReset = useCallback(() => {
+    resetPanX();
     applyZoomScale(1.0);
-  }, [applyZoomScale]);
+  }, [applyZoomScale, resetPanX]);
 
   const handleFitWidth = useCallback(() => {
+    resetPanX();
     const containerWidth = contentRef.current?.clientWidth ?? window.innerWidth;
     const availableWidth = Math.max(320, containerWidth - 64);
     const currentInfo = pageInfosRef.current[Math.max(0, positionRef.current.page - 1)];
     const pageBaseWidth = currentInfo?.viewport.width ?? 600;
     applyZoomScale(availableWidth / Math.max(1, pageBaseWidth));
-  }, [applyZoomScale]);
+  }, [applyZoomScale, resetPanX]);
 
   const goToPage = useCallback(
     (pageNumber: number) => {
@@ -721,7 +914,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({ book, onClose }) => {
     setControlWidgetMode,
   ]);
 
-  // Ctrl + Wheel zoom inside PDF viewport
+  // Ctrl + Wheel zoom & Shift+Wheel / Trackpad horizontal pan inside PDF viewport
   useEffect(() => {
     const el = contentRef.current;
     if (!el) return;
@@ -734,12 +927,21 @@ export const PdfReader: React.FC<PdfReaderProps> = ({ book, onClose }) => {
         } else if (e.deltaY > 0) {
           handleZoomOut();
         }
+        return;
+      }
+
+      if (e.shiftKey && Math.abs(e.deltaY) > 0) {
+        e.preventDefault();
+        applyPanX(panXRef.current - e.deltaY, { syncState: true });
+      } else if (Math.abs(e.deltaX) > Math.abs(e.deltaY) && Math.abs(e.deltaX) > 0) {
+        e.preventDefault();
+        applyPanX(panXRef.current - e.deltaX, { syncState: true });
       }
     };
 
     el.addEventListener('wheel', handleWheel, { passive: false });
     return () => el.removeEventListener('wheel', handleWheel);
-  }, [handleZoomIn, handleZoomOut]);
+  }, [applyPanX, handleZoomIn, handleZoomOut]);
 
   const handleClose = useCallback(async () => {
     await persisterRef.current.flush();
@@ -799,19 +1001,37 @@ export const PdfReader: React.FC<PdfReaderProps> = ({ book, onClose }) => {
       const height = pageInfo.viewport.height * scale;
 
       return (
-        <PdfPage
+        <div
           key={pageInfo.pageNumber}
-          pageNumber={pageInfo.pageNumber}
-          width={width}
-          height={height}
-          scale={scale}
-          pdfDocument={pdfDocumentSource}
-          pageCache={pageCache ?? undefined}
-          onRenderError={handlePageRenderError}
-        />
+          className="pdf-page-slot"
+          style={{ paddingBottom: PAGE_GAP }}
+        >
+          <div className="pdf-page-pan-layer">
+            <PdfPage
+              pageNumber={pageInfo.pageNumber}
+              width={width}
+              height={height}
+              scale={scale}
+              pdfDocument={pdfDocumentSource}
+              pageCache={pageCache ?? undefined}
+              themeId={readerSettings.epubTheme}
+              pdfColorMode={readerSettings.pdfColorMode}
+              pdfScanEnhance={readerSettings.pdfScanEnhance}
+              onRenderError={handlePageRenderError}
+            />
+          </div>
+        </div>
       );
     },
-    [scale, pdfDocumentSource, pageCache, handlePageRenderError]
+    [
+      scale,
+      pdfDocumentSource,
+      pageCache,
+      readerSettings.epubTheme,
+      readerSettings.pdfColorMode,
+      readerSettings.pdfScanEnhance,
+      handlePageRenderError,
+    ]
   );
 
   if (loadError) {
@@ -831,12 +1051,14 @@ export const PdfReader: React.FC<PdfReaderProps> = ({ book, onClose }) => {
   return (
     <div
       ref={contentRef}
+      className={activeSwatch.isDark ? 'reader-theme-dark' : undefined}
       style={{
         height: '100vh',
         width: '100vw',
         overflow: 'hidden',
         backgroundColor: token.colorBgLayout,
         position: 'relative',
+        transition: 'background-color 0.25s ease',
       }}
     >
       {/* Full-Viewport Virtualized PDF Canvas (ALWAYS 100vw x 100vh) */}
@@ -855,13 +1077,27 @@ export const PdfReader: React.FC<PdfReaderProps> = ({ book, onClose }) => {
             </Spin>
           </div>
         ) : (
-          <div tabIndex={0} style={{ height: '100%', overflow: 'hidden', cursor: 'default' }}>
+          <div
+            ref={viewportRef}
+            tabIndex={0}
+            onPointerDown={handleViewportPointerDown}
+            onDragStart={(e) => {
+              if (interactionMode === 'pan') e.preventDefault();
+            }}
+            className={`pdf-canvas-viewport ${interactionMode === 'pan' ? 'pdf-pan-mode' : ''} ${isPanning ? 'is-panning' : ''}`}
+            style={{
+              height: '100%',
+              overflow: 'hidden',
+              touchAction: interactionMode === 'pan' ? 'none' : 'auto',
+            }}
+          >
             <VList
               ref={vlistRef}
               data={pageInfos}
               onScroll={handleScroll}
               style={{
                 height: '100%',
+                overflowX: 'hidden',
                 padding: `${LIST_TOP_PADDING}px 0 96px`,
               }}
             >
@@ -897,7 +1133,11 @@ export const PdfReader: React.FC<PdfReaderProps> = ({ book, onClose }) => {
             </Tooltip>
           )}
           renderMinimal={({ dragHandleProps, modeControls }) => (
-            <div className="floating-minimal-pill">
+            <div
+              {...dragHandleProps}
+              className="floating-minimal-pill"
+              style={dragHandleProps.style}
+            >
               <FloatingDragGrip dragHandleProps={dragHandleProps} />
               <MenuOutlined style={{ fontSize: 13, color: token.colorPrimary, flexShrink: 0 }} />
               <Text
@@ -1026,7 +1266,11 @@ export const PdfReader: React.FC<PdfReaderProps> = ({ book, onClose }) => {
             </Tooltip>
           )}
           renderMinimal={({ dragHandleProps, modeControls }) => (
-            <div className="floating-minimal-pill">
+            <div
+              {...dragHandleProps}
+              className="floating-minimal-pill"
+              style={dragHandleProps.style}
+            >
               <FloatingDragGrip dragHandleProps={dragHandleProps} />
 
               <Tooltip title={t('nav.backToBookshelf')}>
@@ -1091,6 +1335,45 @@ export const PdfReader: React.FC<PdfReaderProps> = ({ book, onClose }) => {
                   disabled={scale >= PDF_SCALE_MAX}
                   aria-label={t('reader.zoomIn')}
                 />
+              </Space>
+
+              <Divider orientation="vertical" style={{ margin: '0 2px' }} />
+
+              <Space size={2} align="center">
+                <Tooltip
+                  title={
+                    interactionMode === 'pan'
+                      ? t('reader.pdfSwitchToSelect')
+                      : t('reader.pdfSwitchToPan')
+                  }
+                >
+                  <Button
+                    type={interactionMode === 'pan' ? 'primary' : 'text'}
+                    size="small"
+                    shape="circle"
+                    icon={interactionMode === 'pan' ? <DragOutlined /> : <SelectOutlined />}
+                    onClick={() =>
+                      setInteractionMode((prev) => (prev === 'pan' ? 'select' : 'pan'))
+                    }
+                    aria-label={
+                      interactionMode === 'pan'
+                        ? t('reader.pdfPanMode')
+                        : t('reader.pdfSelectMode')
+                    }
+                  />
+                </Tooltip>
+                {panXDisplay !== 0 && (
+                  <Tooltip title={t('reader.pdfCenterReset')}>
+                    <Button
+                      type="text"
+                      size="small"
+                      shape="circle"
+                      icon={<BorderHorizontalOutlined />}
+                      onClick={resetPanX}
+                      aria-label={t('reader.pdfCenterReset')}
+                    />
+                  </Tooltip>
+                )}
               </Space>
 
               <Divider orientation="vertical" style={{ margin: '0 2px' }} />
@@ -1238,6 +1521,122 @@ export const PdfReader: React.FC<PdfReaderProps> = ({ book, onClose }) => {
                       );
                     })}
                   </div>
+                </div>
+
+                <Divider style={{ margin: '2px 0' }} />
+
+                {/* Drag-to-Pan / Text Selection Mode & Horizontal Recenter */}
+                <div>
+                  <div className="floating-section-row" style={{ marginBottom: 6 }}>
+                    <Text type="secondary" style={{ fontSize: 12 }}>
+                      {t('reader.pdfDragControl')}
+                    </Text>
+                    {panXDisplay !== 0 && (
+                      <Button
+                        type="link"
+                        size="small"
+                        icon={<BorderHorizontalOutlined />}
+                        onClick={resetPanX}
+                        style={{ padding: 0, height: 'auto', fontSize: 12 }}
+                      >
+                        {t('reader.pdfCenterReset')} ({panXDisplay > 0 ? `+${panXDisplay}` : panXDisplay}px)
+                      </Button>
+                    )}
+                  </div>
+                  <Segmented
+                    block
+                    size="small"
+                    value={interactionMode}
+                    onChange={(val) => setInteractionMode(val as 'pan' | 'select')}
+                    options={[
+                      {
+                        label: (
+                          <Space size={4}>
+                            <DragOutlined />
+                            <span>{t('reader.pdfPanMode')}</span>
+                          </Space>
+                        ),
+                        value: 'pan',
+                      },
+                      {
+                        label: (
+                          <Space size={4}>
+                            <SelectOutlined />
+                            <span>{t('reader.pdfSelectMode')}</span>
+                          </Space>
+                        ),
+                        value: 'select',
+                      },
+                    ]}
+                  />
+                </div>
+
+                <Divider style={{ margin: '2px 0' }} />
+
+                {/* Eye-Care Theme Swatches */}
+                <div>
+                  <Text type="secondary" style={{ fontSize: 12, display: 'block', marginBottom: 8 }}>
+                    {t('reader.theme')}
+                  </Text>
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 8 }}>
+                    {THEME_LIST.map((themeId) => {
+                      const sw = READER_THEME_SWATCHES[themeId];
+                      const isActive = readerSettings.epubTheme === themeId;
+                      return (
+                        <button
+                          key={themeId}
+                          type="button"
+                          className={`theme-swatch-btn ${isActive ? 'is-active' : ''}`}
+                          onClick={() => setEpubTheme(themeId)}
+                          style={{
+                            backgroundColor: sw.bg,
+                            borderColor: isActive ? token.colorPrimary : sw.border,
+                            color: sw.text,
+                          }}
+                        >
+                          {isActive && <CheckOutlined style={{ fontSize: 11 }} />}
+                          <span>{t(`reader.themes.${themeId}`)}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* PDF Eye-Care & Scanned PDF Enhancement */}
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                  <div>
+                    <Text type="secondary" style={{ fontSize: 12, display: 'block', marginBottom: 6 }}>
+                      {t('reader.pdfEyeCare')}
+                    </Text>
+                    <Segmented
+                      block
+                      size="small"
+                      value={readerSettings.pdfColorMode}
+                      onChange={(val) => setPdfColorMode(val as PdfColorMode)}
+                      options={[
+                        { label: t('reader.pdfColorTheme'), value: 'theme' },
+                        { label: t('reader.pdfColorOriginal'), value: 'original' },
+                      ]}
+                    />
+                  </div>
+                  {readerSettings.pdfColorMode === 'theme' && (
+                    <div>
+                      <Text type="secondary" style={{ fontSize: 12, display: 'block', marginBottom: 6 }}>
+                        {t('reader.pdfScanEnhance')}
+                      </Text>
+                      <Segmented
+                        block
+                        size="small"
+                        value={readerSettings.pdfScanEnhance}
+                        onChange={(val) => setPdfScanEnhance(val as PdfScanEnhanceMode)}
+                        options={[
+                          { label: t('reader.pdfScanAuto'), value: 'auto' },
+                          { label: t('reader.pdfScanStrong'), value: 'strong' },
+                          { label: t('reader.pdfScanOff'), value: 'off' },
+                        ]}
+                      />
+                    </div>
+                  )}
                 </div>
 
                 <Divider style={{ margin: '2px 0' }} />

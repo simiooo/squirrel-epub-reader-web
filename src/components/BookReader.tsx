@@ -909,7 +909,11 @@ const BookReaderInner: React.FC<BookReaderProps> = ({ book, onClose }) => {
             </Tooltip>
           )}
           renderMinimal={({ dragHandleProps, modeControls }) => (
-            <div className="floating-minimal-pill">
+            <div
+              {...dragHandleProps}
+              className="floating-minimal-pill"
+              style={dragHandleProps.style}
+            >
               <FloatingDragGrip dragHandleProps={dragHandleProps} />
               <MenuOutlined style={{ fontSize: 13, color: token.colorPrimary, flexShrink: 0 }} />
               <Text
@@ -992,7 +996,11 @@ const BookReaderInner: React.FC<BookReaderProps> = ({ book, onClose }) => {
             </Tooltip>
           )}
           renderMinimal={({ dragHandleProps, modeControls }) => (
-            <div className="floating-minimal-pill">
+            <div
+              {...dragHandleProps}
+              className="floating-minimal-pill"
+              style={dragHandleProps.style}
+            >
               <FloatingDragGrip dragHandleProps={dragHandleProps} />
 
               <Tooltip title={t('nav.backToBookshelf')}>

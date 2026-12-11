@@ -16,6 +16,8 @@ export const PDF_SCALE_MAX = 4.0;
 export const PDF_SCALE_STEP = 0.25;
 
 export type EpubThemeId = 'paper' | 'light' | 'sage' | 'dark';
+export type PdfColorMode = 'theme' | 'original';
+export type PdfScanEnhanceMode = 'auto' | 'strong' | 'off';
 export type FloatingWidgetMode = 'collapsed' | 'minimal' | 'full';
 
 export interface FloatingWidgetLayout {
@@ -55,6 +57,20 @@ function sanitizeEpubTheme(value: unknown): EpubThemeId {
   return 'paper';
 }
 
+function sanitizePdfColorMode(value: unknown): PdfColorMode {
+  if (value === 'theme' || value === 'original') {
+    return value;
+  }
+  return 'theme';
+}
+
+function sanitizePdfScanEnhance(value: unknown): PdfScanEnhanceMode {
+  if (value === 'auto' || value === 'strong' || value === 'off') {
+    return value;
+  }
+  return 'auto';
+}
+
 function sanitizeWidgetMode(value: unknown, fallback: FloatingWidgetMode): FloatingWidgetMode {
   if (value === 'collapsed' || value === 'minimal' || value === 'full') {
     return value;
@@ -86,6 +102,8 @@ export interface ReaderSettings {
   epubLineHeight: number;
   epubContentWidth: number;
   pdfDefaultScale: number;
+  pdfColorMode: PdfColorMode;
+  pdfScanEnhance: PdfScanEnhanceMode;
   tocWidget: FloatingWidgetLayout;
   controlWidget: FloatingWidgetLayout;
 }
@@ -110,6 +128,8 @@ export const DEFAULT_READER_SETTINGS: ReaderSettings = {
   epubLineHeight: 1.7,
   epubContentWidth: 820,
   pdfDefaultScale: 1.0,
+  pdfColorMode: 'theme',
+  pdfScanEnhance: 'auto',
   tocWidget: DEFAULT_TOC_WIDGET,
   controlWidget: DEFAULT_CONTROL_WIDGET,
 };
@@ -129,6 +149,8 @@ function sanitizeSettings(partial?: Partial<ReaderSettings>): ReaderSettings {
     epubLineHeight: clampEpubLineHeight(partial?.epubLineHeight),
     epubContentWidth: clampEpubContentWidth(partial?.epubContentWidth),
     pdfDefaultScale: clampPdfScale(partial?.pdfDefaultScale, DEFAULT_READER_SETTINGS.pdfDefaultScale),
+    pdfColorMode: sanitizePdfColorMode(partial?.pdfColorMode),
+    pdfScanEnhance: sanitizePdfScanEnhance(partial?.pdfScanEnhance),
     tocWidget: sanitizeWidgetLayout(partial?.tocWidget, DEFAULT_TOC_WIDGET),
     controlWidget: sanitizeWidgetLayout(partial?.controlWidget, DEFAULT_CONTROL_WIDGET),
   };
@@ -146,6 +168,8 @@ interface ReaderSettingsStore {
   setEpubLineHeight: (lineHeight: number) => void;
   setEpubContentWidth: (width: number) => void;
   setPdfDefaultScale: (scale: number) => void;
+  setPdfColorMode: (mode: PdfColorMode) => void;
+  setPdfScanEnhance: (mode: PdfScanEnhanceMode) => void;
   setTocWidgetMode: (mode: FloatingWidgetMode) => void;
   setTocWidgetPosition: (xRatio: number, yRatio: number) => void;
   setControlWidgetMode: (mode: FloatingWidgetMode) => void;
@@ -218,6 +242,14 @@ export const useReaderSettingsStore = create<ReaderSettingsStore>()(
       setPdfDefaultScale: (scale) =>
         set((state) => ({
           settings: { ...state.settings, pdfDefaultScale: clampPdfScale(scale) },
+        })),
+      setPdfColorMode: (mode) =>
+        set((state) => ({
+          settings: { ...state.settings, pdfColorMode: sanitizePdfColorMode(mode) },
+        })),
+      setPdfScanEnhance: (mode) =>
+        set((state) => ({
+          settings: { ...state.settings, pdfScanEnhance: sanitizePdfScanEnhance(mode) },
         })),
       setTocWidgetMode: (mode) =>
         set((state) => ({

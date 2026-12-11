@@ -59,7 +59,27 @@
     "chapterNotFound": "対象の章が見つかりません",
     "toc": "目次",
     "noToc": "目次なし",
-    "page": "ページ"
+    "page": "ページ",
+    "theme": "読書テーマ",
+    "themes": {
+      "paper": "暖紙",
+      "light": "ソフト",
+      "sage": "セージ",
+      "dark": "ナイト"
+    },
+    "pdfEyeCare": "PDF アイケア",
+    "pdfColorTheme": "テーマ連動",
+    "pdfColorOriginal": "オリジナル",
+    "pdfScanEnhance": "スキャンPDF補正",
+    "pdfScanAuto": "自動",
+    "pdfScanStrong": "強め",
+    "pdfScanOff": "オフ",
+    "pdfDragControl": "画面操作モード",
+    "pdfPanMode": "ドラッグ移動",
+    "pdfSelectMode": "テキスト選択",
+    "pdfSwitchToSelect": "現在：ドラッグ移動（クリックでテキスト選択へ）",
+    "pdfSwitchToPan": "現在：テキスト選択（クリックでドラッグ移動へ）",
+    "pdfCenterReset": "中央に戻す"
   },
   "gesture": {
     "title": "ジェスチャー制御",

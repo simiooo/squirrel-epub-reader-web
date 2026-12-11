@@ -59,7 +59,27 @@
     "chapterNotFound": "대상 장을 찾을 수 없습니다",
     "toc": "목차",
     "noToc": "목차 없음",
-    "page": "페이지"
+    "page": "페이지",
+    "theme": "읽기 테마",
+    "themes": {
+      "paper": "따뜻한 종이",
+      "light": "소프트",
+      "sage": "세이지",
+      "dark": "야간"
+    },
+    "pdfEyeCare": "PDF 눈 보호",
+    "pdfColorTheme": "테마 따름",
+    "pdfColorOriginal": "원본",
+    "pdfScanEnhance": "스캔 PDF 보정",
+    "pdfScanAuto": "자동",
+    "pdfScanStrong": "강하게",
+    "pdfScanOff": "끄기",
+    "pdfDragControl": "화면 조작 모드",
+    "pdfPanMode": "드래그 이동",
+    "pdfSelectMode": "텍스트 선택",
+    "pdfSwitchToSelect": "현재: 드래그 이동 (클릭하여 텍스트 선택 전환)",
+    "pdfSwitchToPan": "현재: 텍스트 선택 (클릭하여 드래그 이동 전환)",
+    "pdfCenterReset": "가로 중앙 정렬"
   },
   "gesture": {
     "title": "제스처 제어",

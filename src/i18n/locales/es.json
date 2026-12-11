@@ -59,7 +59,27 @@
     "chapterNotFound": "No se encontró el capítulo objetivo",
     "toc": "Tabla de Contenidos",
     "noToc": "Sin Tabla de Contenidos",
-    "page": "Página"
+    "page": "Página",
+    "theme": "Tema de lectura",
+    "themes": {
+      "paper": "Papel",
+      "light": "Suave",
+      "sage": "Salvia",
+      "dark": "Noche"
+    },
+    "pdfEyeCare": "Cuidado visual PDF",
+    "pdfColorTheme": "Seguir tema",
+    "pdfColorOriginal": "Original",
+    "pdfScanEnhance": "Mejora de PDF escaneado",
+    "pdfScanAuto": "Auto",
+    "pdfScanStrong": "Fuerte",
+    "pdfScanOff": "Desactivado",
+    "pdfDragControl": "Modo de interacción",
+    "pdfPanMode": "Arrastrar vista",
+    "pdfSelectMode": "Seleccionar texto",
+    "pdfSwitchToSelect": "Modo arrastrar activo (clic para seleccionar texto)",
+    "pdfSwitchToPan": "Selección de texto activa (clic para arrastrar vista)",
+    "pdfCenterReset": "Centrar horizontalmente"
   },
   "gesture": {
     "title": "Control por Gestos",

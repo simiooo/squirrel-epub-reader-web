@@ -25,6 +25,7 @@ import { AnimatePresence, motion } from 'framer-motion';
 import { BookList } from '../components/BookList';
 import { BookImport, type BookImportHandle } from '../components/BookImport';
 import { LanguageSwitcher } from '../components/LanguageSwitcher';
+import { ThemeSwitcher } from '../components/ThemeSwitcher';
 import { SettingsButton } from '../components/SettingsButton';
 import { GestureOverlay } from '../components/gesture/GestureOverlay';
 import { CloudBookList } from '../components/cloud/CloudBookList';
@@ -288,6 +289,7 @@ export const HomePage: React.FC = () => {
         </Space>
 
         <Space size={8} align="center">
+          <ThemeSwitcher />
           <LanguageSwitcher />
           <SettingsButton onCloudSyncComplete={handleSyncComplete} />
           <BookImport ref={bookImportRef} onImport={handleImport} />

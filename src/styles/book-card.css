@@ -4,8 +4,9 @@
   position: relative;
   overflow: hidden;
   border-radius: 14px;
-  background: var(--antd-color-bg-container, #fff);
-  box-shadow: 0 2px 10px rgba(62, 39, 35, 0.06);
+  background: var(--antd-color-bg-container, #F5F0E6);
+  border: 1px solid var(--antd-color-border-secondary, transparent);
+  box-shadow: 0 2px 10px rgba(58, 48, 40, 0.08);
   transition: transform 0.26s cubic-bezier(0.4, 0, 0.2, 1), box-shadow 0.26s cubic-bezier(0.4, 0, 0.2, 1);
   width: 100%;
   max-width: 204px;
@@ -21,8 +22,8 @@
 
 .book-card:focus-visible {
   box-shadow:
-    0 0 0 2px #D4884A,
-    0 12px 28px rgba(62, 39, 35, 0.13);
+    0 0 0 2px var(--antd-color-primary, #B6723B),
+    0 12px 28px rgba(58, 48, 40, 0.16);
 }
 
 .book-card-cover {
@@ -30,7 +31,11 @@
   width: 100%;
   aspect-ratio: 2 / 3;
   overflow: hidden;
-  background: linear-gradient(145deg, #D4884A 0%, #C07A3E 50%, #A86830 100%);
+  background: linear-gradient(145deg, #B6723B 0%, #9E6030 50%, #864F26 100%);
+}
+
+[data-theme="dark"] .book-card-cover img {
+  filter: brightness(0.86) contrast(0.96);
 }
 
 .book-card-cover img {
@@ -159,7 +164,7 @@
   width: 100%;
   aspect-ratio: 2 / 3;
   padding: 18px 14px;
-  background: linear-gradient(145deg, #D4884A 0%, #C07A3E 50%, #A86830 100%);
+  background: linear-gradient(145deg, #B6723B 0%, #9E6030 50%, #864F26 100%);
   display: flex;
   flex-direction: column;
   align-items: center;
