@@ -533,10 +533,8 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(({
         width: `${width}px`,
         height: `${height}px`,
         position: 'relative',
-        backgroundColor: token.colorBgContainer,
         margin: 0,
         overflow: 'hidden',
-        borderRadius: token.borderRadiusLG,
         isolation: 'isolate',
       }}
     >
@@ -584,7 +582,7 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(({
               : {
                   inset: 0,
                   flexDirection: 'column' as const,
-                  backgroundColor: token.colorBgContainer,
+                  backgroundColor: 'transparent',
                 }),
             display: 'flex',
             justifyContent: 'center',
@@ -614,7 +612,7 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(({
             gap: token.marginSM,
             padding: token.padding,
             textAlign: 'center',
-            backgroundColor: token.colorBgContainer,
+            backgroundColor: 'transparent',
             zIndex: 3,
           }}
         >
