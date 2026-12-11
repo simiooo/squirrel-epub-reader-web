@@ -86,7 +86,6 @@ interface PdfPageProps {
   pdfScanEnhance: PdfScanEnhanceMode;
   onViewportResolved?: (pageNumber: number, viewport: PdfViewport) => void;
   onRenderError?: (pageNumber: number, error: Error) => void;
-  className?: string;
 }
 
 export const PdfPage: React.FC<PdfPageProps> = React.memo(({
@@ -107,7 +106,6 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(({
   pdfScanEnhance,
   onViewportResolved,
   onRenderError,
-  className,
 }) => {
   const { t } = useTranslation();
   const { token } = antdTheme.useToken();
@@ -531,7 +529,6 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(({
 
   return (
     <div
-      className={`pdf-page-surface${className ? ` ${className}` : ''}`}
       style={{
         width: `${width}px`,
         height: `${height}px`,

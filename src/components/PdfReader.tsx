@@ -45,6 +45,7 @@ import {
   computeScrollTopForZoomAnchor,
   computeVisiblePageRange,
   EMPTY_PDF_LAYOUT,
+  PDF_PAGE_GAP,
   type PdfPageLayout,
   type PdfPageMetrics,
   type PdfPositionAnchor,
@@ -1455,6 +1456,18 @@ export const PdfReader: React.FC<PdfReaderProps> = ({ book, onClose }) => {
               onViewportResolved={handleViewportResolved}
               onRenderError={handlePageRenderError}
             />
+            {pageNum < pageInfos.length && (
+              <div
+                className="pdf-page-divider-slot"
+                aria-hidden="true"
+                style={{ height: PDF_PAGE_GAP }}
+              >
+                <Divider
+                  className="pdf-page-divider"
+                  style={{ margin: 0, borderBlockStartColor: token.colorBorderSecondary }}
+                />
+              </div>
+            )}
           </div>
         </div>
       );
@@ -1475,6 +1488,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({ book, onClose }) => {
     readerSettings.epubTheme,
     readerSettings.pdfColorMode,
     readerSettings.pdfScanEnhance,
+    token.colorBorderSecondary,
     handleViewportResolved,
     handlePageRenderError,
   ]);

@@ -2,10 +2,6 @@
 /* Zero transparency/blur: all surfaces use solid opaque Ant Design tokens */
 
 :root {
-  --reader-page-ring: rgba(58, 48, 40, 0.07);
-  --reader-shadow-page:
-    0 1px 2px rgba(58, 48, 40, 0.05),
-    0 8px 24px -14px rgba(58, 48, 40, 0.2);
   --reader-shadow-floating:
     0 1px 2px rgba(58, 48, 40, 0.05),
     0 12px 32px -14px rgba(58, 48, 40, 0.2);
@@ -16,20 +12,12 @@
 
 [data-theme='dark'],
 .reader-theme-dark {
-  --reader-page-ring: rgba(255, 255, 255, 0.07);
-  --reader-shadow-page:
-    0 1px 2px rgba(0, 0, 0, 0.22),
-    0 10px 28px -16px rgba(0, 0, 0, 0.52);
   --reader-shadow-floating:
     0 1px 2px rgba(0, 0, 0, 0.24),
     0 14px 34px -16px rgba(0, 0, 0, 0.58);
   --reader-shadow-floating-active:
     0 2px 5px rgba(0, 0, 0, 0.28),
     0 20px 48px -18px rgba(0, 0, 0, 0.66);
-}
-
-.pdf-page-surface {
-  box-shadow: var(--reader-shadow-page), inset 0 0 0 1px var(--reader-page-ring);
 }
 
 .tabular-nums {
@@ -307,6 +295,20 @@
   flex-shrink: 0;
   transform: translate3d(var(--pdf-pan-x, 0px), 0, 0);
   will-change: transform;
+}
+
+.pdf-page-divider-slot {
+  position: absolute;
+  top: 100%;
+  left: 0;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  pointer-events: none;
+}
+
+.pdf-page-divider {
+  width: 100%;
 }
 
 .pdf-canvas-viewport.pdf-pan-mode {
