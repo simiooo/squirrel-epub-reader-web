@@ -122,36 +122,51 @@ export const FloatingWidget: React.FC<FloatingWidgetProps> = ({
     pointerId: number;
     startClientX: number;
     startClientY: number;
+    latestClientX: number;
+    latestClientY: number;
     originX: number;
     originY: number;
     moved: boolean;
     width: number;
     height: number;
+    rafId: number | null;
   }>({
     active: false,
     pointerId: -1,
     startClientX: 0,
     startClientY: 0,
+    latestClientX: 0,
+    latestClientY: 0,
     originX: 0,
     originY: 0,
     moved: false,
     width: 0,
     height: 0,
+    rafId: null,
   });
 
   const lastDraggedAtRef = useRef(0);
   const cleanupWindowListenersRef = useRef<(() => void) | null>(null);
+  const syncRafRef = useRef<number | null>(null);
 
   const detachWindowListeners = useCallback(() => {
     if (cleanupWindowListenersRef.current) {
       cleanupWindowListenersRef.current();
       cleanupWindowListenersRef.current = null;
     }
+    if (dragStateRef.current.rafId !== null) {
+      cancelAnimationFrame(dragStateRef.current.rafId);
+      dragStateRef.current.rafId = null;
+    }
   }, []);
 
   useEffect(() => {
     return () => {
       detachWindowListeners();
+      if (syncRafRef.current !== null) {
+        cancelAnimationFrame(syncRafRef.current);
+        syncRafRef.current = null;
+      }
     };
   }, [detachWindowListeners]);
 
@@ -183,15 +198,25 @@ export const FloatingWidget: React.FC<FloatingWidgetProps> = ({
     const el = containerRef.current;
     if (!el) return;
 
-    const observer = new ResizeObserver(() => {
-      syncPositionToViewport();
-    });
+    const scheduleSync = () => {
+      if (syncRafRef.current !== null) return;
+      syncRafRef.current = requestAnimationFrame(() => {
+        syncRafRef.current = null;
+        syncPositionToViewport();
+      });
+    };
+
+    const observer = new ResizeObserver(scheduleSync);
     observer.observe(el);
 
-    window.addEventListener('resize', syncPositionToViewport);
+    window.addEventListener('resize', scheduleSync);
     return () => {
       observer.disconnect();
-      window.removeEventListener('resize', syncPositionToViewport);
+      window.removeEventListener('resize', scheduleSync);
+      if (syncRafRef.current !== null) {
+        cancelAnimationFrame(syncRafRef.current);
+        syncRafRef.current = null;
+      }
     };
   }, [syncPositionToViewport]);
 
@@ -199,22 +224,37 @@ export const FloatingWidget: React.FC<FloatingWidgetProps> = ({
     const drag = dragStateRef.current;
     if (!drag.active || drag.pointerId !== e.pointerId) return;
 
-    const dx = e.clientX - drag.startClientX;
-    const dy = e.clientY - drag.startClientY;
+    drag.latestClientX = e.clientX;
+    drag.latestClientY = e.clientY;
 
     if (!drag.moved) {
+      const dx = e.clientX - drag.startClientX;
+      const dy = e.clientY - drag.startClientY;
       if (Math.hypot(dx, dy) < DRAG_THRESHOLD_PX) return;
       drag.moved = true;
       setIsDragging(true);
       window.getSelection()?.removeAllRanges();
     }
 
-    const maxX = Math.max(SAFE_MARGIN, window.innerWidth - drag.width - SAFE_MARGIN);
-    const maxY = Math.max(SAFE_MARGIN, window.innerHeight - drag.height - SAFE_MARGIN);
+    // Coalesce high-frequency pointermove events to 1 GPU transform write per frame (zero React re-renders)
+    if (drag.rafId === null) {
+      drag.rafId = requestAnimationFrame(() => {
+        drag.rafId = null;
+        if (!drag.active) return;
 
-    const nextX = Math.round(Math.min(maxX, Math.max(SAFE_MARGIN, drag.originX + dx)));
-    const nextY = Math.round(Math.min(maxY, Math.max(SAFE_MARGIN, drag.originY + dy)));
-    setCoords({ x: nextX, y: nextY });
+        const el = containerRef.current;
+        if (!el) return;
+
+        const dx = drag.latestClientX - drag.startClientX;
+        const dy = drag.latestClientY - drag.startClientY;
+        const maxX = Math.max(SAFE_MARGIN, window.innerWidth - drag.width - SAFE_MARGIN);
+        const maxY = Math.max(SAFE_MARGIN, window.innerHeight - drag.height - SAFE_MARGIN);
+        const nextX = Math.round(Math.min(maxX, Math.max(SAFE_MARGIN, drag.originX + dx)));
+        const nextY = Math.round(Math.min(maxY, Math.max(SAFE_MARGIN, drag.originY + dy)));
+
+        el.style.transform = `translate3d(${nextX}px, ${nextY}px, 0)`;
+      });
+    }
   }, []);
 
   const finishDrag = useCallback(
@@ -234,14 +274,14 @@ export const FloatingWidget: React.FC<FloatingWidgetProps> = ({
 
         const maxX = Math.max(SAFE_MARGIN, window.innerWidth - drag.width - SAFE_MARGIN);
         const maxY = Math.max(SAFE_MARGIN, window.innerHeight - drag.height - SAFE_MARGIN);
-        const finalX = Math.min(
-          maxX,
-          Math.max(SAFE_MARGIN, drag.originX + (e.clientX - drag.startClientX))
+        const finalX = Math.round(
+          Math.min(maxX, Math.max(SAFE_MARGIN, drag.originX + (e.clientX - drag.startClientX)))
         );
-        const finalY = Math.min(
-          maxY,
-          Math.max(SAFE_MARGIN, drag.originY + (e.clientY - drag.startClientY))
+        const finalY = Math.round(
+          Math.min(maxY, Math.max(SAFE_MARGIN, drag.originY + (e.clientY - drag.startClientY)))
         );
+
+        setCoords({ x: finalX, y: finalY });
 
         const ratio = computeRatioFromPixel(
           finalX,
@@ -274,11 +314,14 @@ export const FloatingWidget: React.FC<FloatingWidgetProps> = ({
         pointerId: e.pointerId,
         startClientX: e.clientX,
         startClientY: e.clientY,
+        latestClientX: e.clientX,
+        latestClientY: e.clientY,
         originX: rect.left,
         originY: rect.top,
         moved: false,
         width: rect.width,
         height: rect.height,
+        rafId: null,
       };
 
       // Track on window without setPointerCapture on pointerdown so child <button>

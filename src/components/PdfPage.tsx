@@ -1,34 +1,89 @@
-import React, { useRef, useEffect, useState, useCallback } from 'react';
+import React, { useRef, useEffect, useLayoutEffect, useState, useCallback } from 'react';
 import { Button, Spin, Typography, theme as antdTheme } from 'antd';
 import { ReloadOutlined } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
-import type { PDFPageProxy, RenderTask } from 'pdfjs-dist';
+import type { RenderTask } from 'pdfjs-dist';
 import * as pdfjsLib from 'pdfjs-dist';
 import 'pdfjs-dist/web/pdf_viewer.css';
 import type { PdfPageCacheManager } from '../utils/pdfPageCache';
+import {
+  PdfRenderCoordinator,
+  RenderAbortedError,
+  type PageLeaseHandle,
+} from '../utils/pdfRenderCoordinator';
 import type {
   EpubThemeId,
   PdfColorMode,
   PdfScanEnhanceMode,
 } from '../stores/readerSettingsStore';
+import type { PdfViewport } from '../types/pdf';
 import { applyPdfEyeCareToCanvas } from '../utils/pdfImageProcessor';
 
 const { Text } = Typography;
 
-export interface PdfDocumentSource {
-  getPage: (pageNumber: number) => Promise<PDFPageProxy | null>;
+/** Maximum backing-store pixels per page canvas (~18 MB RGBA) to prevent OOM at 300-400% zoom */
+const MAX_CANVAS_PIXELS = 4_500_000;
+
+export type PdfPageRenderMode = 'render' | 'keep' | 'release';
+
+interface EyeCareSignature {
+  themeId: EpubThemeId;
+  colorMode: PdfColorMode;
+  scanEnhance: PdfScanEnhanceMode;
+}
+
+function sameEyeCare(a: EyeCareSignature | null, b: EyeCareSignature): boolean {
+  if (!a) return false;
+  return a.themeId === b.themeId && a.colorMode === b.colorMode && a.scanEnhance === b.scanEnhance;
+}
+
+function computeEffectivePixelRatio(cssWidth: number, cssHeight: number): number {
+  const baseDpr = Math.min(window.devicePixelRatio || 1, 2);
+  const rawPixels = Math.max(1, cssWidth) * Math.max(1, cssHeight) * baseDpr * baseDpr;
+  if (rawPixels <= MAX_CANVAS_PIXELS) {
+    return Math.round(baseDpr * 100) / 100;
+  }
+  const clamped = Math.max(0.75, baseDpr * Math.sqrt(MAX_CANVAS_PIXELS / rawPixels));
+  return Math.round(clamped * 100) / 100;
+}
+
+function isCancellationError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  if (error instanceof RenderAbortedError) return true;
+  if ('name' in error) {
+    const name = String(error.name);
+    return (
+      name === 'RenderingCancelledException' ||
+      name === 'AbortException' ||
+      name === 'RenderAbortedError'
+    );
+  }
+  return false;
+}
+
+function releaseCanvasEl(canvas: HTMLCanvasElement | null): void {
+  if (canvas && (canvas.width > 0 || canvas.height > 0)) {
+    canvas.width = 0;
+    canvas.height = 0;
+  }
 }
 
 interface PdfPageProps {
   pageNumber: number;
   width: number;
   height: number;
-  scale: number;
-  pdfDocument: PdfDocumentSource | null;
+  baseWidth: number;
+  baseHeight: number;
+  renderScale: number;
+  renderMode: PdfPageRenderMode;
+  priority: number;
+  isScrolling: boolean;
+  coordinator: PdfRenderCoordinator | null;
   pageCache?: PdfPageCacheManager;
   themeId: EpubThemeId;
   pdfColorMode: PdfColorMode;
   pdfScanEnhance: PdfScanEnhanceMode;
+  onViewportResolved?: (pageNumber: number, viewport: PdfViewport) => void;
   onRenderError?: (pageNumber: number, error: Error) => void;
   className?: string;
 }
@@ -37,12 +92,18 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(({
   pageNumber,
   width,
   height,
-  scale,
-  pdfDocument,
+  baseWidth,
+  baseHeight,
+  renderScale,
+  renderMode,
+  priority,
+  isScrolling,
+  coordinator,
   pageCache,
   themeId,
   pdfColorMode,
   pdfScanEnhance,
+  onViewportResolved,
   onRenderError,
   className,
 }) => {
@@ -50,13 +111,15 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(({
   const { token } = antdTheme.useToken();
 
   const canvasRef = useRef<HTMLCanvasElement>(null);
-  const rawCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const textLayerRef = useRef<HTMLDivElement>(null);
-  const renderTaskRef = useRef<RenderTask | null>(null);
-  const textLayerInstanceRef = useRef<pdfjsLib.TextLayer | null>(null);
+  const isMountedRef = useRef(true);
   const renderSeqRef = useRef(0);
+  const renderedKeyRef = useRef<string | null>(null);
+  const hasBitmapRef = useRef(false);
+  const textLayerScaleRef = useRef<number | null>(null);
+  const appliedEyeCareRef = useRef<EyeCareSignature | null>(null);
 
-  const eyeCareRef = useRef({
+  const eyeCareRef = useRef<EyeCareSignature>({
     themeId,
     colorMode: pdfColorMode,
     scanEnhance: pdfScanEnhance,
@@ -67,270 +130,381 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(({
     scanEnhance: pdfScanEnhance,
   };
 
-  const [isLoading, setIsLoading] = useState(true);
+  const [hasPainted, setHasPainted] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [retryToken, setRetryToken] = useState(0);
 
+  // Synchronous state reset when transitioning into 'release' (prevents render->release->render desync)
+  const [prevRenderMode, setPrevRenderMode] = useState<PdfPageRenderMode>(renderMode);
+  if (renderMode !== prevRenderMode) {
+    setPrevRenderMode(renderMode);
+    if (renderMode === 'release') {
+      setHasPainted(false);
+      setErrorMessage(null);
+    }
+  }
+
   const handleRetry = useCallback(() => {
+    renderedKeyRef.current = null;
+    textLayerScaleRef.current = null;
+    appliedEyeCareRef.current = null;
     setErrorMessage(null);
     setRetryToken((prev) => prev + 1);
   }, []);
 
-  /**
-   * Copies the raw PDF.js bitmap onto the display canvas and runs the eye-care
-   * / scanned-PDF pixel processor without re-invoking PDF.js.
-   */
-  const paintDisplayCanvas = useCallback(
-    (
-      source: HTMLCanvasElement,
-      cssWidth: number,
-      cssHeight: number,
-      eyeCare: { themeId: EpubThemeId; colorMode: PdfColorMode; scanEnhance: PdfScanEnhanceMode }
-    ) => {
+  /** Paints raw source canvas onto the visible display canvas and applies eye-care / scan-enhance */
+  const paintFromRawCanvas = useCallback(
+    (source: HTMLCanvasElement, eyeCare: EyeCareSignature): boolean => {
+      if (!isMountedRef.current) return false;
       const displayCanvas = canvasRef.current;
-      if (!displayCanvas || source.width === 0 || source.height === 0) return;
+      if (!displayCanvas || source.width === 0 || source.height === 0) return false;
 
       displayCanvas.width = source.width;
       displayCanvas.height = source.height;
-      displayCanvas.style.width = `${cssWidth}px`;
-      displayCanvas.style.height = `${cssHeight}px`;
 
       const ctx = displayCanvas.getContext('2d', { willReadFrequently: true });
-      if (!ctx) return;
+      if (!ctx) return false;
 
       ctx.setTransform(1, 0, 0, 1, 0, 0);
       ctx.clearRect(0, 0, displayCanvas.width, displayCanvas.height);
       ctx.drawImage(source, 0, 0);
 
       applyPdfEyeCareToCanvas(displayCanvas, eyeCare);
+      hasBitmapRef.current = true;
+      appliedEyeCareRef.current = { ...eyeCare };
+      setHasPainted(true);
+      return true;
     },
     []
   );
 
-  // Release offscreen raw bitmap on unmount
-  useEffect(() => {
+  // Capture actual DOM elements in useLayoutEffect so unmount reliably frees canvas GPU memory
+  // BEFORE React nulls out ref.current in passive cleanup.
+  useLayoutEffect(() => {
+    isMountedRef.current = true;
+    const canvas = canvasRef.current;
+    const textLayerEl = textLayerRef.current;
+
     return () => {
-      if (rawCanvasRef.current) {
-        rawCanvasRef.current.width = 0;
-        rawCanvasRef.current.height = 0;
-        rawCanvasRef.current = null;
+      isMountedRef.current = false;
+      renderSeqRef.current += 1;
+      releaseCanvasEl(canvas);
+      if (textLayerEl && textLayerEl.childNodes.length > 0) {
+        textLayerEl.innerHTML = '';
       }
+      renderedKeyRef.current = null;
+      textLayerScaleRef.current = null;
+      appliedEyeCareRef.current = null;
+      hasBitmapRef.current = false;
     };
   }, []);
 
-  // Re-apply eye-care / scan-enhance immediately when user switches theme or PDF mode
+  // Synchronously clear DOM backing store when entering 'release' mode
+  useLayoutEffect(() => {
+    if (renderMode !== 'release') return;
+    renderSeqRef.current += 1;
+    releaseCanvasEl(canvasRef.current);
+    const textLayerEl = textLayerRef.current;
+    if (textLayerEl && textLayerEl.childNodes.length > 0) {
+      textLayerEl.innerHTML = '';
+    }
+    renderedKeyRef.current = null;
+    textLayerScaleRef.current = null;
+    appliedEyeCareRef.current = null;
+    hasBitmapRef.current = false;
+  }, [renderMode]);
+
+  // Main viewport-gated, race-safe PDF.js render & TextLayer lifecycle
   useEffect(() => {
-    if (isLoading || errorMessage) return;
-    const raw = rawCanvasRef.current;
-    const display = canvasRef.current;
-    if (!raw || !display || raw.width === 0 || raw.height === 0) return;
+    // In 'release' or 'keep' (hysteresis band), never start new PDF.js work; abort any prior job.
+    if (renderMode !== 'render') {
+      return;
+    }
 
-    const cssWidth = parseFloat(display.style.width) || width;
-    const cssHeight = parseFloat(display.style.height) || height;
+    if (!coordinator || baseWidth <= 0 || baseHeight <= 0 || renderScale <= 0) {
+      return;
+    }
 
-    paintDisplayCanvas(raw, cssWidth, cssHeight, {
+    const cssWidth = baseWidth * renderScale;
+    const cssHeight = baseHeight * renderScale;
+    const pixelRatio = computeEffectivePixelRatio(cssWidth, cssHeight);
+    const targetKey = `${renderScale.toFixed(3)}@${pixelRatio.toFixed(2)}`;
+
+    const cachedEntry = pageCache?.get(pageNumber, renderScale, pixelRatio) ?? null;
+
+    // Fast-path 1: already painted at exact resolution & current eye-care settings
+    if (
+      renderedKeyRef.current === targetKey &&
+      hasBitmapRef.current &&
+      sameEyeCare(appliedEyeCareRef.current, eyeCareRef.current)
+    ) {
+      if (isScrolling || textLayerScaleRef.current === renderScale) {
+        return;
+      }
+    }
+
+    // Fast-path 2: cache hit paints in 1 rAF even during fast scrolling (0ms PDF.js cost)
+    if (cachedEntry && renderedKeyRef.current !== targetKey && isScrolling) {
+      let cancelled = false;
+      const rafId = requestAnimationFrame(() => {
+        if (cancelled || !isMountedRef.current) return;
+        if (paintFromRawCanvas(cachedEntry.canvas, eyeCareRef.current)) {
+          renderedKeyRef.current = targetKey;
+          setErrorMessage(null);
+        }
+      });
+      return () => {
+        cancelled = true;
+        cancelAnimationFrame(rafId);
+      };
+    }
+
+    // While actively scrolling, defer uncached off-screen buffer pages until scrolling settles
+    if (isScrolling && !cachedEntry && priority > 0) {
+      return;
+    }
+
+    const controller = new AbortController();
+    const { signal } = controller;
+    const currentSeq = ++renderSeqRef.current;
+
+    const isStale = () =>
+      !isMountedRef.current || signal.aborted || currentSeq !== renderSeqRef.current;
+
+    const runRender = async () => {
+      try {
+        await coordinator.scheduleRender(pageNumber, priority, signal, async (registerCancel) => {
+          if (isStale()) return;
+
+          setErrorMessage(null);
+
+          let activeRenderTask: RenderTask | null = null;
+          let activeTextLayer: pdfjsLib.TextLayer | null = null;
+          let scratchCanvas: HTMLCanvasElement | null = null;
+          let lease: PageLeaseHandle | null = null;
+
+          registerCancel(() => {
+            if (activeRenderTask) {
+              try {
+                activeRenderTask.cancel();
+              } catch {
+                // ignore
+              }
+            }
+            if (activeTextLayer) {
+              try {
+                activeTextLayer.cancel();
+              } catch {
+                // ignore
+              }
+            }
+          });
+
+          try {
+            lease = await coordinator.acquirePage(pageNumber);
+
+            if (isStale()) return;
+            const page = lease.page;
+            if (!page) {
+              throw new Error(`Page ${pageNumber} not found in PDF document`);
+            }
+
+            const baseViewport = page.getViewport({ scale: 1 });
+            if (
+              !isStale() &&
+              (Math.abs(baseViewport.width - baseWidth) > 0.5 ||
+                Math.abs(baseViewport.height - baseHeight) > 0.5)
+            ) {
+              onViewportResolved?.(pageNumber, {
+                width: baseViewport.width,
+                height: baseViewport.height,
+                rotation: baseViewport.rotation,
+                scale: 1.0,
+              });
+            }
+
+            const viewport = page.getViewport({ scale: renderScale });
+            const actualCssWidth = viewport.width;
+            const actualCssHeight = viewport.height;
+            const actualPixelRatio = computeEffectivePixelRatio(actualCssWidth, actualCssHeight);
+            const actualKey = `${renderScale.toFixed(3)}@${actualPixelRatio.toFixed(2)}`;
+
+            // Render bitmap if not already painted at this exact resolution
+            if (
+              renderedKeyRef.current !== actualKey ||
+              !hasBitmapRef.current ||
+              !sameEyeCare(appliedEyeCareRef.current, eyeCareRef.current)
+            ) {
+              const latestCached = pageCache?.get(pageNumber, renderScale, actualPixelRatio);
+              if (latestCached) {
+                if (!isStale() && paintFromRawCanvas(latestCached.canvas, eyeCareRef.current)) {
+                  renderedKeyRef.current = actualKey;
+                }
+              } else {
+                const physicalWidth = Math.max(1, Math.floor(actualCssWidth * actualPixelRatio));
+                const physicalHeight = Math.max(1, Math.floor(actualCssHeight * actualPixelRatio));
+
+                // Render into an offscreen scratch canvas so zoom re-renders swap atomically without flicker
+                scratchCanvas = document.createElement('canvas');
+                scratchCanvas.width = physicalWidth;
+                scratchCanvas.height = physicalHeight;
+
+                const scratchCtx = scratchCanvas.getContext('2d', { willReadFrequently: true });
+                if (!scratchCtx) {
+                  throw new Error('Failed to acquire 2D canvas context');
+                }
+
+                scratchCtx.setTransform(1, 0, 0, 1, 0, 0);
+                scratchCtx.fillStyle = '#FFFFFF';
+                scratchCtx.fillRect(0, 0, physicalWidth, physicalHeight);
+                scratchCtx.setTransform(actualPixelRatio, 0, 0, actualPixelRatio, 0, 0);
+
+                const task = page.render({
+                  canvasContext: scratchCtx,
+                  canvas: scratchCanvas,
+                  viewport,
+                });
+                activeRenderTask = task;
+
+                await task.promise;
+                activeRenderTask = null;
+
+                // Preserve completed raw bitmap in LRU cache even if this mount just aborted,
+                // so a rapid remount of the same page hits cache in 0ms instead of re-rendering.
+                if (!coordinator.isDestroyed) {
+                  pageCache?.set(
+                    pageNumber,
+                    renderScale,
+                    actualPixelRatio,
+                    scratchCanvas,
+                    actualCssWidth,
+                    actualCssHeight
+                  );
+                }
+
+                if (isStale()) return;
+
+                if (paintFromRawCanvas(scratchCanvas, eyeCareRef.current)) {
+                  renderedKeyRef.current = actualKey;
+                }
+              }
+            }
+
+            // Build selectable TextLayer only when scrolling has settled
+            const textLayerEl = textLayerRef.current;
+            if (!isStale() && textLayerEl && !isScrolling && textLayerScaleRef.current !== renderScale) {
+              textLayerEl.innerHTML = '';
+              textLayerEl.style.width = `${actualCssWidth}px`;
+              textLayerEl.style.height = `${actualCssHeight}px`;
+              textLayerEl.style.setProperty('--total-scale-factor', `${renderScale}`);
+
+              try {
+                const textLayer = new pdfjsLib.TextLayer({
+                  textContentSource: page.streamTextContent({ includeMarkedContent: false }),
+                  container: textLayerEl,
+                  viewport,
+                });
+                activeTextLayer = textLayer;
+                await textLayer.render();
+                activeTextLayer = null;
+
+                if (!isStale()) {
+                  textLayerScaleRef.current = renderScale;
+                }
+              } catch (textError) {
+                if (!isCancellationError(textError)) {
+                  console.warn(`[PdfPage] Text layer warning on page ${pageNumber}:`, textError);
+                }
+              }
+            }
+          } finally {
+            releaseCanvasEl(scratchCanvas);
+            lease?.release();
+          }
+        });
+      } catch (error) {
+        if (isStale() || isCancellationError(error)) {
+          return;
+        }
+        const errObj = error instanceof Error ? error : new Error(String(error));
+        setErrorMessage(errObj.message);
+        onRenderError?.(pageNumber, errObj);
+      }
+    };
+
+    void runRender();
+
+    return () => {
+      renderSeqRef.current += 1;
+      controller.abort();
+    };
+  }, [
+    renderMode,
+    pageNumber,
+    baseWidth,
+    baseHeight,
+    renderScale,
+    priority,
+    isScrolling,
+    coordinator,
+    pageCache,
+    onViewportResolved,
+    onRenderError,
+    retryToken,
+    paintFromRawCanvas,
+  ]);
+
+  // Coalesced eye-care / scan-enhance reprocessing ONLY when eye-care settings change on an
+  // already-rendered canvas (never collides with an in-flight renderScale update in Effect #1).
+  useEffect(() => {
+    if (renderMode === 'release' || !hasBitmapRef.current) return;
+
+    const nextEyeCare: EyeCareSignature = {
       themeId,
       colorMode: pdfColorMode,
       scanEnhance: pdfScanEnhance,
+    };
+    if (sameEyeCare(appliedEyeCareRef.current, nextEyeCare)) {
+      return;
+    }
+
+    const cssWidth = baseWidth * renderScale;
+    const cssHeight = baseHeight * renderScale;
+    const pixelRatio = computeEffectivePixelRatio(cssWidth, cssHeight);
+    const currentTargetKey = `${renderScale.toFixed(3)}@${pixelRatio.toFixed(2)}`;
+
+    // If Effect #1 is already rendering a new zoom scale, let Effect #1 paint with latest eyeCareRef
+    if (renderedKeyRef.current !== currentTargetKey) {
+      return;
+    }
+
+    const rafId = requestAnimationFrame(() => {
+      if (!isMountedRef.current || !hasBitmapRef.current) return;
+      if (renderedKeyRef.current !== currentTargetKey) return;
+
+      const cached = pageCache?.get(pageNumber, renderScale, pixelRatio);
+      if (cached) {
+        paintFromRawCanvas(cached.canvas, nextEyeCare);
+      } else if (renderMode === 'render') {
+        renderedKeyRef.current = null;
+        appliedEyeCareRef.current = null;
+        setRetryToken((prev) => prev + 1);
+      }
     });
-  }, [themeId, pdfColorMode, pdfScanEnhance, isLoading, errorMessage, width, height, paintDisplayCanvas]);
 
-  useEffect(() => {
-    if (!pdfDocument || width <= 0 || height <= 0) {
-      return;
-    }
-
-    const canvas = canvasRef.current;
-    const textLayerEl = textLayerRef.current;
-    if (!canvas || !textLayerEl) {
-      return;
-    }
-
-    let cancelled = false;
-    const currentSeq = ++renderSeqRef.current;
-
-    const cancelActiveTasks = async () => {
-      if (textLayerInstanceRef.current) {
-        try {
-          textLayerInstanceRef.current.cancel();
-        } catch {
-          // ignore
-        }
-        textLayerInstanceRef.current = null;
-      }
-
-      if (renderTaskRef.current) {
-        const previousTask = renderTaskRef.current;
-        renderTaskRef.current = null;
-        try {
-          previousTask.cancel();
-          // Wait for PDF.js to finish releasing the canvas before starting a new render
-          await previousTask.promise.catch(() => {});
-        } catch {
-          // ignore
-        }
-      }
-    };
-
-    const renderPageAndTextLayer = async () => {
-      setIsLoading(true);
-      setErrorMessage(null);
-
-      await cancelActiveTasks();
-      if (cancelled || currentSeq !== renderSeqRef.current) return;
-
-      const pixelRatio = Math.min(window.devicePixelRatio || 1, 3);
-      let page: PDFPageProxy | null = null;
-
-      try {
-        page = await pdfDocument.getPage(pageNumber);
-        if (cancelled || currentSeq !== renderSeqRef.current) {
-          page?.cleanup();
-          return;
-        }
-        if (!page) {
-          throw new Error(`Page ${pageNumber} not found in PDF document`);
-        }
-
-        const baseViewport = page.getViewport({ scale: 1 });
-        const fitScale = Math.min(width / baseViewport.width, height / baseViewport.height);
-        const viewport = page.getViewport({ scale: fitScale });
-        const cssWidth = viewport.width;
-        const cssHeight = viewport.height;
-
-        if (!rawCanvasRef.current) {
-          rawCanvasRef.current = document.createElement('canvas');
-        }
-        const rawCanvas = rawCanvasRef.current;
-
-        // Try fast-path raw bitmap cache first
-        const cached = pageCache?.get(pageNumber, fitScale, pixelRatio);
-        if (cached) {
-          rawCanvas.width = cached.canvas.width;
-          rawCanvas.height = cached.canvas.height;
-          const rawCtx = rawCanvas.getContext('2d', { willReadFrequently: true });
-          if (rawCtx) {
-            rawCtx.setTransform(1, 0, 0, 1, 0, 0);
-            rawCtx.clearRect(0, 0, rawCanvas.width, rawCanvas.height);
-            rawCtx.drawImage(cached.canvas, 0, 0);
-          }
-        } else {
-          const physicalWidth = Math.max(1, Math.floor(cssWidth * pixelRatio));
-          const physicalHeight = Math.max(1, Math.floor(cssHeight * pixelRatio));
-
-          rawCanvas.width = physicalWidth;
-          rawCanvas.height = physicalHeight;
-
-          const rawCtx = rawCanvas.getContext('2d', { willReadFrequently: true });
-          if (!rawCtx) {
-            throw new Error('Failed to acquire 2D canvas context');
-          }
-
-          // Fill clean white base so transparent PDFs render predictably before eye-care mapping
-          rawCtx.setTransform(1, 0, 0, 1, 0, 0);
-          rawCtx.fillStyle = '#FFFFFF';
-          rawCtx.fillRect(0, 0, physicalWidth, physicalHeight);
-          rawCtx.setTransform(pixelRatio, 0, 0, pixelRatio, 0, 0);
-
-          const task = page.render({
-            canvasContext: rawCtx,
-            canvas: rawCanvas,
-            viewport,
-          });
-          renderTaskRef.current = task;
-
-          await task.promise;
-          renderTaskRef.current = null;
-
-          if (cancelled || currentSeq !== renderSeqRef.current) {
-            return;
-          }
-
-          // Store clean raw bitmap in LRU cache so theme/filter toggles are instantaneous
-          pageCache?.set(pageNumber, fitScale, pixelRatio, rawCanvas, cssWidth, cssHeight);
-        }
-
-        // Paint eye-care / scan-enhanced bitmap to visible canvas in one shot (no white flash)
-        paintDisplayCanvas(rawCanvas, cssWidth, cssHeight, eyeCareRef.current);
-
-        // Render selectable text layer
-        textLayerEl.innerHTML = '';
-        textLayerEl.style.width = `${cssWidth}px`;
-        textLayerEl.style.height = `${cssHeight}px`;
-        textLayerEl.style.setProperty('--total-scale-factor', `${fitScale}`);
-
-        try {
-          const textLayer = new pdfjsLib.TextLayer({
-            textContentSource: page.streamTextContent({ includeMarkedContent: false }),
-            container: textLayerEl,
-            viewport,
-          });
-          textLayerInstanceRef.current = textLayer;
-          await textLayer.render();
-          if (textLayerInstanceRef.current === textLayer) {
-            textLayerInstanceRef.current = null;
-          }
-        } catch (textError) {
-          // Text layer cancellation or font quirk should not hide an already rendered canvas
-          if (
-            !(
-              textError &&
-              typeof textError === 'object' &&
-              'name' in textError &&
-              textError.name === 'AbortException'
-            )
-          ) {
-            console.warn(`[PdfPage] Text layer warning on page ${pageNumber}:`, textError);
-          }
-        }
-
-        if (!cancelled && currentSeq === renderSeqRef.current) {
-          setIsLoading(false);
-        }
-      } catch (error) {
-        if (
-          cancelled ||
-          (error &&
-            typeof error === 'object' &&
-            'name' in error &&
-            error.name === 'RenderingCancelledException')
-        ) {
-          return;
-        }
-
-        if (currentSeq === renderSeqRef.current) {
-          const errObj = error instanceof Error ? error : new Error(String(error));
-          setErrorMessage(errObj.message);
-          setIsLoading(false);
-          onRenderError?.(pageNumber, errObj);
-        }
-      } finally {
-        page?.cleanup();
-      }
-    };
-
-    renderPageAndTextLayer();
-
-    return () => {
-      cancelled = true;
-      if (renderTaskRef.current) {
-        try {
-          renderTaskRef.current.cancel();
-        } catch {
-          // ignore
-        }
-      }
-      if (textLayerInstanceRef.current) {
-        try {
-          textLayerInstanceRef.current.cancel();
-        } catch {
-          // ignore
-        }
-        textLayerInstanceRef.current = null;
-      }
-      textLayerEl.innerHTML = '';
-    };
-  }, [pageNumber, width, height, scale, pdfDocument, pageCache, onRenderError, retryToken, paintDisplayCanvas]);
+    return () => cancelAnimationFrame(rafId);
+  }, [
+    themeId,
+    pdfColorMode,
+    pdfScanEnhance,
+    renderMode,
+    pageNumber,
+    baseWidth,
+    baseHeight,
+    renderScale,
+    pageCache,
+    paintFromRawCanvas,
+  ]);
 
   return (
     <div
@@ -358,9 +532,16 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(({
       <div
         ref={textLayerRef}
         className="textLayer"
-        style={{ zIndex: 1 }}
+        style={{
+          zIndex: 1,
+          transformOrigin: '0 0',
+          transform:
+            renderScale > 0 && Math.abs(width / Math.max(1, baseWidth * renderScale) - 1) > 0.005
+              ? `scale(${width / Math.max(1, baseWidth * renderScale)})`
+              : undefined,
+        }}
       />
-      {isLoading && !errorMessage && (
+      {renderMode === 'render' && !hasPainted && !errorMessage && (
         <div
           style={{
             position: 'absolute',
@@ -380,7 +561,7 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(({
           </Text>
         </div>
       )}
-      {errorMessage && !isLoading && (
+      {errorMessage && (
         <div
           style={{
             position: 'absolute',
