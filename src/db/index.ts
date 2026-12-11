@@ -1,6 +1,7 @@
 import Dexie, { type Table } from 'dexie';
 import type { Book, ReadingProgress, Bookmark, StoredConnector, StoredCloudBook, SyncRecord } from '../types';
 import type { UploadSession } from '../types/cloudStorage';
+import { sanitizeProgress } from '../utils/readingProgress';
 
 export class EpubDatabase extends Dexie {
   books!: Table<Book, string>;
@@ -40,6 +41,13 @@ export class EpubDatabase extends Dexie {
     this.version(7).stores({
       uploadSessions: 'uploadId, bookId, connectorId, key, createdAt',
     });
+
+    // Version 8: remove unique (&) constraint on metadata.identifier so books with
+    // duplicate/empty identifiers or PDF keywords never fail with ConstraintError.
+    // Book deduplication is enforced via checksum.
+    this.version(8).stores({
+      books: 'id, metadata.identifier, checksum, addedAt',
+    });
   }
 }
 
@@ -56,7 +64,14 @@ export async function addBook(book: Book): Promise<string> {
   if (existingBook) {
     throw new Error(`书籍 "${existingBook.metadata.title}" 已经存在于本地书架中`);
   }
-  const id = await db.books.add(book);
+  const normalizedBook: Book = {
+    ...book,
+    metadata: {
+      ...book.metadata,
+      identifier: book.metadata.identifier?.trim() || undefined,
+    },
+  };
+  const id = await db.books.add(normalizedBook);
   return id as string;
 }
 
@@ -90,7 +105,7 @@ export async function updateBook(book: Book): Promise<void> {
 
 // Reading progress operations
 export async function saveProgress(progress: ReadingProgress): Promise<void> {
-  await db.progress.put(progress);
+  await db.progress.put(sanitizeProgress(progress));
 }
 
 export async function getProgress(bookId: string): Promise<ReadingProgress | undefined> {

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import i18n from '../i18n';
@@ -26,9 +26,18 @@ import { SyncToCloudModal } from './cloud/SyncToCloudModal';
 interface BookListProps {
   refreshTrigger?: number;
   onSyncSuccess?: () => void;
+  searchQuery?: string;
+  formatFilter?: 'all' | 'epub' | 'pdf';
+  onBooksCountChange?: (totalCount: number) => void;
 }
 
-export const BookList: React.FC<BookListProps> = ({ refreshTrigger, onSyncSuccess }) => {
+export const BookList: React.FC<BookListProps> = ({
+  refreshTrigger,
+  onSyncSuccess,
+  searchQuery = '',
+  formatFilter = 'all',
+  onBooksCountChange,
+}) => {
   const { t } = useTranslation();
   const { token } = theme.useToken();
   const navigate = useNavigate();
@@ -40,42 +49,88 @@ export const BookList: React.FC<BookListProps> = ({ refreshTrigger, onSyncSucces
   const [selectedBook, setSelectedBook] = useState<Book | null>(null);
   const [syncedBookIds, setSyncedBookIds] = useState<Set<string>>(new Set());
 
-  const loadBooks = async () => {
+  const fetchBooksData = useCallback(async () => {
+    const [allBooks, allConnectors] = await Promise.all([
+      getAllBooks(),
+      getAllConnectors(),
+    ]);
+
+    const progressEntries = await Promise.all(
+      allBooks.map(async (book) => {
+        const progress = await getProgress(book.id);
+        return [book.id, progress] as [string, ReadingProgress | undefined];
+      })
+    );
+
+    const nextProgressMap = new Map<string, ReadingProgress>();
+    progressEntries.forEach(([bookId, progress]) => {
+      if (progress) {
+        nextProgressMap.set(bookId, progress);
+      }
+    });
+
+    return {
+      allBooks,
+      authenticatedConnectors: allConnectors.filter((c) => c.authStatus === 'authenticated'),
+      nextProgressMap,
+    };
+  }, []);
+
+  const loadBooks = useCallback(async () => {
     setLoading(true);
     try {
-      const [allBooks, allConnectors] = await Promise.all([
-        getAllBooks(),
-        getAllConnectors(),
-      ]);
-      
-      setBooks(allBooks);
-      setConnectors(allConnectors.filter(c => c.authStatus === 'authenticated'));
-
-      const progressEntries = await Promise.all(
-        allBooks.map(async (book) => {
-          const progress = await getProgress(book.id);
-          return [book.id, progress] as [string, ReadingProgress | undefined];
-        })
-      );
-
-      const progressMap = new Map<string, ReadingProgress>();
-      progressEntries.forEach(([bookId, progress]) => {
-        if (progress) {
-          progressMap.set(bookId, progress);
-        }
-      });
-      setProgressMap(progressMap);
+      const data = await fetchBooksData();
+      setBooks(data.allBooks);
+      onBooksCountChange?.(data.allBooks.length);
+      setConnectors(data.authenticatedConnectors);
+      setProgressMap(data.nextProgressMap);
     } catch (error) {
       message.error(t('book.loadFailed'));
       console.error(error);
     } finally {
       setLoading(false);
     }
-  };
+  }, [fetchBooksData, t, onBooksCountChange]);
 
   useEffect(() => {
-    loadBooks();
-  }, [refreshTrigger]);
+    let cancelled = false;
+    fetchBooksData()
+      .then((data) => {
+        if (cancelled) return;
+        setBooks(data.allBooks);
+        onBooksCountChange?.(data.allBooks.length);
+        setConnectors(data.authenticatedConnectors);
+        setProgressMap(data.nextProgressMap);
+      })
+      .catch((error) => {
+        if (!cancelled) {
+          message.error(t('book.loadFailed'));
+          console.error(error);
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [refreshTrigger, fetchBooksData, onBooksCountChange, t]);
+
+  const filteredBooks = useMemo(() => {
+    const query = searchQuery.trim().toLowerCase();
+    return books.filter((book) => {
+      const bookFormat = book.format || 'epub';
+      if (formatFilter !== 'all' && bookFormat !== formatFilter) {
+        return false;
+      }
+      if (!query) return true;
+      return (
+        book.metadata.title.toLowerCase().includes(query) ||
+        book.metadata.author.toLowerCase().includes(query)
+      );
+    });
+  }, [books, searchQuery, formatFilter]);
 
   const handleDelete = async (bookId: string) => {
     try {
@@ -95,7 +150,7 @@ export const BookList: React.FC<BookListProps> = ({ refreshTrigger, onSyncSucces
 
   const handleSyncSuccess = useCallback(() => {
     if (selectedBook) {
-      setSyncedBookIds(prev => new Set(prev).add(selectedBook.id));
+      setSyncedBookIds((prev) => new Set(prev).add(selectedBook.id));
     }
     setSyncModalVisible(false);
     setSelectedBook(null);
@@ -117,6 +172,16 @@ export const BookList: React.FC<BookListProps> = ({ refreshTrigger, onSyncSucces
       <Empty
         description={t('book.noBooks')}
         image={Empty.PRESENTED_IMAGE_SIMPLE}
+        style={{ marginTop: 96 }}
+      />
+    );
+  }
+
+  if (filteredBooks.length === 0 && !loading) {
+    return (
+      <Empty
+        description={t('book.noMatchingBooks')}
+        image={Empty.PRESENTED_IMAGE_SIMPLE}
         style={{ marginTop: 80 }}
       />
     );
@@ -126,7 +191,7 @@ export const BookList: React.FC<BookListProps> = ({ refreshTrigger, onSyncSucces
     <>
       <List
         grid={{
-          gutter: 16,
+          gutter: 18,
           xs: 2,
           sm: 3,
           md: 4,
@@ -134,22 +199,32 @@ export const BookList: React.FC<BookListProps> = ({ refreshTrigger, onSyncSucces
           xl: 6,
           xxl: 8,
         }}
-        dataSource={books}
+        dataSource={filteredBooks}
         loading={loading}
         renderItem={(book) => {
           const progress = progressMap.get(book.id);
           const progressPercent = progress?.totalProgress || 0;
           const isSynced = syncedBookIds.has(book.id);
-          
+          const formatLabel = (book.format || 'epub').toUpperCase();
+
           return (
             <List.Item>
-              <div className="book-card book-card-compact">
-                {/* 封面区域 */}
+              <div
+                className="book-card book-card-compact"
+                role="button"
+                tabIndex={0}
+                onClick={() => navigate(`/read/${book.id}`)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    navigate(`/read/${book.id}`);
+                  }
+                }}
+                style={{ cursor: 'pointer' }}
+              >
                 {book.cover ? (
-                  <div className="book-card-cover" onClick={() => navigate(`/read/${book.id}`)}>
+                  <div className="book-card-cover">
                     <img alt={book.metadata.title} src={book.cover} />
-                    
-                    {/* 进度条 - 顶部 */}
                     {progressPercent > 0 && (
                       <div className="book-card-progress">
                         <Progress
@@ -160,20 +235,19 @@ export const BookList: React.FC<BookListProps> = ({ refreshTrigger, onSyncSucces
                         />
                       </div>
                     )}
-                    
-                    {/* 已同步标签 */}
+                    <div className="book-card-format-badge">{formatLabel}</div>
                     {isSynced && (
                       <div className="book-card-status">
-                        <Tag color="success"><CheckCircleOutlined /></Tag>
+                        <Tag color="success">
+                          <CheckCircleOutlined />
+                        </Tag>
                       </div>
                     )}
                   </div>
                 ) : (
-                  <div className="book-card-no-cover" onClick={() => navigate(`/read/${book.id}`)}>
+                  <div className="book-card-no-cover">
                     <BookOutlined />
-                    <span>{t('book.noCover')}</span>
-                    
-                    {/* 进度条 - 顶部 */}
+                    <span>{book.metadata.title}</span>
                     {progressPercent > 0 && (
                       <div className="book-card-progress">
                         <Progress
@@ -184,17 +258,17 @@ export const BookList: React.FC<BookListProps> = ({ refreshTrigger, onSyncSucces
                         />
                       </div>
                     )}
-                    
-                    {/* 已同步标签 */}
+                    <div className="book-card-format-badge">{formatLabel}</div>
                     {isSynced && (
                       <div className="book-card-status">
-                        <Tag color="success"><CheckCircleOutlined /></Tag>
+                        <Tag color="success">
+                          <CheckCircleOutlined />
+                        </Tag>
                       </div>
                     )}
                   </div>
                 )}
-                
-                {/* 悬浮信息层 */}
+
                 <div className="book-card-overlay">
                   <div className="book-card-info">
                     <div className="book-card-title">{book.metadata.title}</div>
@@ -209,8 +283,7 @@ export const BookList: React.FC<BookListProps> = ({ refreshTrigger, onSyncSucces
                       )}
                     </div>
                   </div>
-                  
-                  {/* 操作按钮 - 悬浮时显示 */}
+
                   <div className="book-card-actions">
                     <Button
                       type="primary"
@@ -224,7 +297,7 @@ export const BookList: React.FC<BookListProps> = ({ refreshTrigger, onSyncSucces
                     >
                       {t('book.read')}
                     </Button>
-                    
+
                     {hasConnectors && (
                       <Button
                         type="primary"
@@ -243,24 +316,25 @@ export const BookList: React.FC<BookListProps> = ({ refreshTrigger, onSyncSucces
                         {isSynced ? t('cloudStorage.cloudBooks.syncStatus.synced') : t('cloudStorage.sync')}
                       </Button>
                     )}
-                    
+
                     <Popconfirm
                       title={t('book.deleteConfirm')}
                       description={t('book.deleteConfirmDesc')}
                       onConfirm={(e) => {
                         e?.stopPropagation();
-                        handleDelete(book.id);
+                        void handleDelete(book.id);
                       }}
                       okText={t('common.delete')}
                       cancelText={t('common.cancel')}
                     >
-                      <Button 
-                        type="primary" 
-                        size="small" 
-                        danger 
+                      <Button
+                        type="primary"
+                        size="small"
+                        danger
                         icon={<DeleteOutlined />}
                         data-gesture-clickable="true"
                         onClick={(e) => e.stopPropagation()}
+                        aria-label={t('common.delete')}
                       />
                     </Popconfirm>
                   </div>

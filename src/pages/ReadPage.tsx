@@ -1,132 +1,195 @@
 import { useEffect, useState, useCallback } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
+import { Spin } from 'antd';
 import { BookReader } from '../components/BookReader';
 import { PdfReader } from '../components/PdfReader';
+import { ReaderErrorDisplay } from '../components/ReaderErrorDisplay';
 import { getBook } from '../db';
+import { BookLoadError, normalizeBookError } from '../utils/bookErrors';
+import { detectBookFormat } from '../utils/fileFormat';
 import type { Book } from '../types';
-import { Spin, Result, Button } from 'antd';
-import { HomeOutlined } from '@ant-design/icons';
-
-type BookFormat = 'epub' | 'pdf';
-
-// 异步检测文件格式
-const detectBookFormat = async (book: Book): Promise<BookFormat> => {
-  // 优先使用书籍存储的格式信息
-  if (book.format) {
-    return book.format;
-  }
-  
-  // 如果文件名以 .pdf 结尾，则是 PDF
-  if (book.file instanceof File && book.file.name.toLowerCase().endsWith('.pdf')) {
-    return 'pdf';
-  }
-  
-  // 如果文件名以 .epub 结尾，则是 EPUB
-  if (book.file instanceof File && book.file.name.toLowerCase().endsWith('.epub')) {
-    return 'epub';
-  }
-  
-  // 根据 MIME 类型判断
-  const mimeType = book.file.type;
-  if (mimeType === 'application/pdf') {
-    return 'pdf';
-  }
-  
-  // 默认假设为 EPUB
-  return 'epub';
-};
+import type { BookFormat } from '../types/pdf';
 
 export const ReadPage: React.FC = () => {
   const { t } = useTranslation();
   const { bookId } = useParams<{ bookId: string }>();
   const navigate = useNavigate();
+
   const [book, setBook] = useState<Book | null>(null);
   const [bookFormat, setBookFormat] = useState<BookFormat | null>(null);
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<BookLoadError | null>(null);
+  const [retryCount, setRetryCount] = useState(0);
 
   useEffect(() => {
+    let cancelled = false;
+
     const loadBook = async () => {
       if (!bookId) {
-        setError(t('book.bookNotFound'));
+        setError(
+          new BookLoadError({
+            code: 'BOOK_NOT_FOUND',
+            stage: 'db_load',
+            message: 'Missing bookId route parameter',
+            recoverable: false,
+          })
+        );
         setLoading(false);
         return;
       }
 
+      setLoading(true);
+      setError(null);
+      setBook(null);
+      setBookFormat(null);
+
       try {
-        setLoading(true);
         const loadedBook = await getBook(bookId);
-        if (loadedBook) {
-          setBook(loadedBook);
-          document.title = loadedBook.metadata.title;
-          
-          // 检测书籍格式
-          const format = await detectBookFormat(loadedBook);
-          setBookFormat(format);
-        } else {
-          setError(t('book.bookNotExist'));
+        if (cancelled) return;
+
+        if (!loadedBook) {
+          setError(
+            new BookLoadError({
+              code: 'BOOK_NOT_FOUND',
+              stage: 'db_load',
+              message: `Book "${bookId}" does not exist in IndexedDB`,
+              recoverable: false,
+              diagnostics: { bookId },
+            })
+          );
+          return;
         }
+
+        if (!loadedBook.file) {
+          setError(
+            new BookLoadError({
+              code: 'FILE_MISSING',
+              stage: 'file_read',
+              format: loadedBook.format,
+              message: `Book "${loadedBook.metadata.title}" has no stored file blob`,
+              recoverable: false,
+              diagnostics: { bookId },
+            })
+          );
+          return;
+        }
+
+        if (loadedBook.file.size === 0) {
+          setError(
+            new BookLoadError({
+              code: 'FILE_EMPTY',
+              stage: 'file_read',
+              format: loadedBook.format,
+              message: `Book "${loadedBook.metadata.title}" file is empty (0 bytes)`,
+              recoverable: false,
+              diagnostics: {
+                bookId,
+                fileSize: 0,
+                mimeType: loadedBook.file.type || undefined,
+              },
+            })
+          );
+          return;
+        }
+
+        const detection = await detectBookFormat(loadedBook.file, loadedBook.format);
+        if (cancelled) return;
+
+        if (!detection.format) {
+          setError(
+            new BookLoadError({
+              code: 'UNSUPPORTED_FORMAT',
+              stage: 'format_detect',
+              message: 'Unable to determine whether file is EPUB or PDF from file header or metadata',
+              recoverable: false,
+              diagnostics: {
+                bookId,
+                fileSize: loadedBook.file.size,
+                mimeType: loadedBook.file.type || undefined,
+                magicBytesHex: detection.magicBytesHex,
+                extra: {
+                  storedFormat: loadedBook.format,
+                  detectedBy: detection.detectedBy,
+                },
+              },
+            })
+          );
+          return;
+        }
+
+        if (detection.hasFormatMismatch) {
+          console.warn(
+            `[ReadPage] Book "${loadedBook.metadata.title}" format mismatch: metadata=${loadedBook.format}, magic=${detection.format}. Using magic-detected format.`
+          );
+        }
+
+        setBook(loadedBook);
+        setBookFormat(detection.format);
+        document.title = loadedBook.metadata.title;
       } catch (err) {
-        setError(t('book.loadBookFailed'));
-        console.error(err);
+        if (cancelled) return;
+        const normalized = normalizeBookError(err, {
+          code: 'UNKNOWN_ERROR',
+          stage: 'db_load',
+          diagnostics: { bookId },
+        });
+        console.error('[ReadPage] Failed to load book from database:', normalized);
+        setError(normalized);
       } finally {
-        setLoading(false);
+        if (!cancelled) {
+          setLoading(false);
+        }
       }
     };
 
     loadBook();
 
     return () => {
+      cancelled = true;
       document.title = '松鼠EPUB阅读器';
     };
-  }, [bookId, t]);
+  }, [bookId, retryCount]);
 
   const handleClose = useCallback(() => {
     navigate('/');
   }, [navigate]);
 
+  const handleRetry = useCallback(() => {
+    setRetryCount((prev) => prev + 1);
+  }, []);
+
   if (loading) {
     return (
       <div style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', height: '100vh' }}>
-        <Spin size="large" tip={t('common.loading')} />
+        <Spin size="large" tip={t('common.loading')}>
+          <div style={{ padding: 48 }} />
+        </Spin>
       </div>
     );
   }
 
-  if (error) {
+  if (error || !book || !bookFormat) {
+    const displayError =
+      error ??
+      new BookLoadError({
+        code: 'BOOK_NOT_FOUND',
+        stage: 'db_load',
+        message: 'Book could not be resolved',
+        recoverable: false,
+        diagnostics: { bookId },
+      });
+
     return (
-      <Result
-        status="404"
-        title={t('book.bookNotFound')}
-        subTitle={error}
-        extra={
-          <Button type="primary" icon={<HomeOutlined />} onClick={() => navigate('/')}>
-            {t('nav.backToBookshelf')}
-          </Button>
-        }
-      />
+      <div style={{ height: '100vh', overflow: 'auto' }}>
+        <ReaderErrorDisplay error={displayError} onRetry={handleRetry} onBack={handleClose} />
+      </div>
     );
   }
 
-  if (!book) {
-    return (
-      <Result
-        status="404"
-        title={t('book.bookNotExist')}
-        extra={
-          <Button type="primary" icon={<HomeOutlined />} onClick={() => navigate('/')}>
-            {t('nav.backToBookshelf')}
-          </Button>
-        }
-      />
-    );
-  }
-
-  // 根据书籍格式选择阅读器
   if (bookFormat === 'pdf') {
-    return <PdfReader book={book} onClose={handleClose} />;
+    return <PdfReader key={book.id} book={book} onClose={handleClose} />;
   }
 
-  return <BookReader book={book} onClose={handleClose} />;
+  return <BookReader key={book.id} book={book} onClose={handleClose} />;
 };

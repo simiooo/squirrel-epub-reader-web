@@ -1,36 +1,56 @@
 import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
-  Layout,
   Button,
   Space,
   Typography,
-  Progress,
   Slider,
-  Affix,
+  Spin,
+  Tooltip,
+  Popover,
+  Input,
+  InputNumber,
+  Divider,
+  Empty,
   theme,
-  message,
   Tree,
 } from 'antd';
 import type { TreeDataNode } from 'antd';
 import {
   HomeOutlined,
-  MenuUnfoldOutlined,
+  MenuOutlined,
+  CloseOutlined,
   ZoomInOutlined,
   ZoomOutOutlined,
   FullscreenOutlined,
   FullscreenExitOutlined,
+  SearchOutlined,
+  PushpinOutlined,
+  PushpinFilled,
+  ColumnWidthOutlined,
 } from '@ant-design/icons';
+import { AnimatePresence, motion } from 'framer-motion';
 import { VList, type VListHandle } from 'virtua';
-import { pdfParser } from '../utils/pdfParser';
-import { pdfPageCache } from '../utils/pdfPageCache';
-import { PdfPage } from './PdfPage';
-import type { ParsedPdf, PdfOutlineItem, PdfViewport } from '../types/pdf';
-import type { Book } from '../types';
+import { createPdfParser, type PdfParser } from '../utils/pdfParser';
+import { PdfPageCacheManager } from '../utils/pdfPageCache';
+import { PdfPage, type PdfDocumentSource } from './PdfPage';
+import { ReaderErrorDisplay } from './ReaderErrorDisplay';
+import { BookLoadError, normalizeBookError } from '../utils/bookErrors';
+import {
+  useReaderSettingsStore,
+  PDF_SCALE_MIN,
+  PDF_SCALE_MAX,
+  PDF_SCALE_STEP,
+  clampPdfScale,
+} from '../stores/readerSettingsStore';
+import {
+  createProgressPersister,
+  resolveRestoredPdfState,
+} from '../utils/readingProgress';
 import { saveProgress, getProgress } from '../db';
-import type { PdfReadingProgress } from '../types/pdf';
+import type { ParsedPdf, PdfOutlineItem, PdfViewport } from '../types/pdf';
+import type { Book, ReadingProgress } from '../types';
 
-const { Content, Sider } = Layout;
 const { Text, Title } = Typography;
 const { useToken } = theme;
 
@@ -44,137 +64,611 @@ interface PageInfo {
   viewport: PdfViewport;
 }
 
-const MIN_SCALE = 0.25;
-const MAX_SCALE = 4.0;
-const SCALE_STEP = 0.25;
+interface PdfPositionAnchor {
+  page: number;
+  pageOffsetRatio: number;
+}
+
+const PAGE_GAP = 16;
+const LIST_TOP_PADDING = 74;
+const EAGER_VIEWPORT_BATCH_SIZE = 24;
+const ZOOM_PRESETS = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 3.0];
+
+function computeScrollOffsetForAnchor(
+  pageInfos: PageInfo[],
+  anchor: PdfPositionAnchor,
+  scale: number
+): number {
+  if (pageInfos.length === 0) return 0;
+
+  const targetIndex = Math.max(0, Math.min(anchor.page - 1, pageInfos.length - 1));
+  let offset = LIST_TOP_PADDING;
+
+  for (let i = 0; i < targetIndex; i++) {
+    offset += pageInfos[i].viewport.height * scale + PAGE_GAP;
+  }
+
+  const targetPageHeight = pageInfos[targetIndex].viewport.height * scale;
+  offset += Math.min(1, Math.max(0, anchor.pageOffsetRatio)) * targetPageHeight;
+
+  return Math.max(0, offset);
+}
+
+function computeAnchorFromScrollOffset(
+  pageInfos: PageInfo[],
+  scrollOffset: number,
+  scale: number
+): PdfPositionAnchor & { intraPagePx: number } {
+  if (pageInfos.length === 0) {
+    return { page: 1, pageOffsetRatio: 0, intraPagePx: 0 };
+  }
+
+  const effectiveOffset = Math.max(0, scrollOffset - LIST_TOP_PADDING);
+  let accumulated = 0;
+
+  for (let i = 0; i < pageInfos.length; i++) {
+    const pageContentHeight = pageInfos[i].viewport.height * scale;
+    const itemTotalHeight = pageContentHeight + PAGE_GAP;
+
+    if (effectiveOffset < accumulated + itemTotalHeight || i === pageInfos.length - 1) {
+      const intraPagePx = Math.max(0, effectiveOffset - accumulated);
+      const ratio =
+        pageContentHeight > 0 ? Math.min(1, Math.max(0, intraPagePx / pageContentHeight)) : 0;
+      return {
+        page: pageInfos[i].pageNumber,
+        pageOffsetRatio: ratio,
+        intraPagePx,
+      };
+    }
+
+    accumulated += itemTotalHeight;
+  }
+
+  return {
+    page: pageInfos[pageInfos.length - 1].pageNumber,
+    pageOffsetRatio: 0,
+    intraPagePx: 0,
+  };
+}
+
+function filterPdfOutline(items: PdfOutlineItem[], query: string): PdfOutlineItem[] {
+  const lower = query.toLowerCase();
+  const result: PdfOutlineItem[] = [];
+  for (const item of items) {
+    const matchedChildren = item.items.length > 0 ? filterPdfOutline(item.items, query) : [];
+    if (item.title.toLowerCase().includes(lower) || matchedChildren.length > 0) {
+      result.push({
+        ...item,
+        items: matchedChildren,
+      });
+    }
+  }
+  return result;
+}
 
 export const PdfReader: React.FC<PdfReaderProps> = ({ book, onClose }) => {
   const { t } = useTranslation();
   const { token } = useToken();
+
+  const tocVisible = useReaderSettingsStore((state) => state.settings.tocVisible);
+  const tocPinned = useReaderSettingsStore((state) => state.settings.tocPinned);
+  const setTocVisible = useReaderSettingsStore((state) => state.setTocVisible);
+  const toggleTocVisible = useReaderSettingsStore((state) => state.toggleTocVisible);
+  const setTocPinned = useReaderSettingsStore((state) => state.setTocPinned);
+  const pdfDefaultScale = useReaderSettingsStore((state) => state.settings.pdfDefaultScale);
+  const setPdfDefaultScale = useReaderSettingsStore((state) => state.setPdfDefaultScale);
+
   const [pdfData, setPdfData] = useState<ParsedPdf | null>(null);
+  const [pdfDocumentSource, setPdfDocumentSource] = useState<PdfDocumentSource | null>(null);
+  const [pageCache, setPageCache] = useState<PdfPageCacheManager | null>(null);
   const [loading, setLoading] = useState(true);
-  const [tocVisible, setTocVisible] = useState(true);
-  const [scale, setScale] = useState(1.0);
+  const [loadError, setLoadError] = useState<BookLoadError | null>(null);
+  const [retryToken, setRetryToken] = useState(0);
+
+  const [scale, setScale] = useState<number>(() => clampPdfScale(pdfDefaultScale, 1.0));
   const [pageInfos, setPageInfos] = useState<PageInfo[]>([]);
   const [currentPage, setCurrentPage] = useState(1);
   const [isFullscreen, setIsFullscreen] = useState(false);
-  
-  const listRef = useRef<HTMLDivElement>(null);
+  const [chromeVisible, setChromeVisible] = useState(true);
+  const [outlineSearch, setOutlineSearch] = useState('');
+  const [zoomPopoverOpen, setZoomPopoverOpen] = useState(false);
+  const [isWideDesktop, setIsWideDesktop] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth >= 1240 : true
+  );
+
   const vlistRef = useRef<VListHandle>(null);
   const contentRef = useRef<HTMLDivElement>(null);
-  const visiblePagesRef = useRef<Set<number>>(new Set());
+  const lastScrollOffsetRef = useRef(0);
 
-  // 加载 PDF
-  useEffect(() => {
-    const loadPdf = async () => {
-      try {
-        setLoading(true);
-        const parsed = await pdfParser.load(book.file);
-        setPdfData(parsed);
-        
-        // 设置文档到缓存管理器
-        pdfPageCache.setDocument({
-          getPage: pdfParser.getPage.bind(pdfParser),
-        });
-
-        // 获取所有页面的尺寸信息
-        const infos: PageInfo[] = [];
-        for (let i = 1; i <= parsed.pageCount; i++) {
-          const page = await pdfParser.getPage(i);
-          if (page) {
-            const viewport = page.getViewport({ scale: 1.0 });
-            infos.push({
-              pageNumber: i,
-              viewport: {
-                width: viewport.width,
-                height: viewport.height,
-                rotation: viewport.rotation,
-                scale: 1.0,
-              },
-            });
-            page.cleanup();
-          }
-        }
-        setPageInfos(infos);
-
-        // 加载保存的阅读进度
-        const savedProgress = await getProgress(book.id);
-        if (savedProgress) {
-          const pdfProgress = savedProgress as unknown as PdfReadingProgress;
-          if (pdfProgress.currentPage) {
-            setCurrentPage(pdfProgress.currentPage);
-            setScale(pdfProgress.scale || 1.0);
-          }
-        }
-      } catch (error) {
-        message.error(t('book.loadBookFailed'));
-        console.error(error);
-      } finally {
-        setLoading(false);
-      }
-    };
-
-    loadPdf();
-
-    return () => {
-      // 清理资源
-      pdfPageCache.clearCache();
-      pdfParser.destroy();
-    };
-  }, [book.id, book.file, t]);
-
-  // 保存阅读进度
-  const saveReadingProgress = useCallback(async () => {
-    const progressData: PdfReadingProgress = {
-      bookId: book.id,
-      currentPage: currentPage,
-      currentPosition: 0,
-      lastReadAt: new Date(),
-      totalProgress: pdfData ? (currentPage / pdfData.pageCount) * 100 : 0,
-      scale,
-    };
-
-    await saveProgress(progressData as unknown as import('../types').ReadingProgress);
-  }, [book.id, currentPage, pdfData, scale]);
+  const pageInfosRef = useRef<PageInfo[]>([]);
+  const pdfDataRef = useRef<ParsedPdf | null>(null);
+  const scaleRef = useRef(scale);
+  const defaultScaleRef = useRef(pdfDefaultScale);
+  const positionRef = useRef<PdfPositionAnchor>({ page: 1, pageOffsetRatio: 0 });
+  const isRestoredRef = useRef(false);
+  const isProgrammaticScrollRef = useRef(false);
+  const pendingInitialRestoreRef = useRef<PdfPositionAnchor | null>(null);
+  const pendingZoomAnchorRef = useRef<PdfPositionAnchor | null>(null);
+  const persisterRef = useRef(createProgressPersister(saveProgress, 350));
 
   useEffect(() => {
-    if (!loading && pdfData) {
-      saveReadingProgress();
-    }
-  }, [currentPage, scale, loading, pdfData, saveReadingProgress]);
+    const handleResize = () => {
+      setIsWideDesktop(window.innerWidth >= 1240);
+    };
+    window.addEventListener('resize', handleResize);
+    return () => window.removeEventListener('resize', handleResize);
+  }, []);
 
-  // 计算页面高度（根据缩放比例）
-  const getPageHeight = useCallback((pageInfo: PageInfo) => {
-    return (pageInfo.viewport.height * scale) + 16; // 16px margin
-  }, [scale]);
+  const isPinnedLayout = isWideDesktop && tocPinned && tocVisible;
 
-  // 获取当前可见页面
-  const handleScroll = useCallback((offset: number) => {
-    if (!vlistRef.current || pageInfos.length === 0) return;
-    
-    // 找到当前页面索引
-    const index = vlistRef.current.findItemIndex(offset);
-    if (index >= 0 && index < pageInfos.length) {
-      setCurrentPage(pageInfos[index].pageNumber);
-      
-      // 更新可见页面集合
-      visiblePagesRef.current.clear();
-      for (let i = index; i < Math.min(index + 3, pageInfos.length); i++) {
-        visiblePagesRef.current.add(pageInfos[i].pageNumber);
-      }
-    }
+  useEffect(() => {
+    pageInfosRef.current = pageInfos;
   }, [pageInfos]);
 
-  // 缩放控制
-  const handleZoomIn = useCallback(() => {
-    setScale((prev) => Math.min(prev + SCALE_STEP, MAX_SCALE));
+  useEffect(() => {
+    pdfDataRef.current = pdfData;
+  }, [pdfData]);
+
+  useEffect(() => {
+    scaleRef.current = scale;
+  }, [scale]);
+
+  useEffect(() => {
+    defaultScaleRef.current = pdfDefaultScale;
+  }, [pdfDefaultScale]);
+
+  const buildProgressSnapshot = useCallback(
+    (page: number, pageOffsetRatio: number, currentScale: number): ReadingProgress | null => {
+      const totalPages = pdfDataRef.current?.pageCount ?? pageInfosRef.current.length;
+      if (totalPages <= 0) return null;
+
+      const clampedPage = Math.max(1, Math.min(Math.floor(page), totalPages));
+      const clampedRatio = Math.min(1, Math.max(0, pageOffsetRatio));
+      const safeScale = clampPdfScale(currentScale, 1.0);
+      const totalProgress = Math.min(
+        100,
+        Math.max(
+          0,
+          ((clampedPage - 1 + Math.max(clampedRatio, clampedPage === totalPages ? 1 : 0)) /
+            totalPages) *
+            100
+        )
+      );
+      const displayProgress = Math.max(totalProgress, (clampedPage / totalPages) * 100);
+      const pageHeight = (pageInfosRef.current[clampedPage - 1]?.viewport.height ?? 0) * safeScale;
+
+      return {
+        bookId: book.id,
+        format: 'pdf',
+        currentChapter: `page-${clampedPage}`,
+        currentPage: clampedPage,
+        currentPosition: Math.round(clampedRatio * pageHeight),
+        pageOffsetRatio: clampedRatio,
+        scale: safeScale,
+        lastReadAt: new Date(),
+        totalProgress: Math.min(100, Math.round(displayProgress * 100) / 100),
+        updatedAt: Date.now(),
+      };
+    },
+    [book.id]
+  );
+
+  // Isolated PDF loader + saved progress restoration (StrictMode-safe)
+  useEffect(() => {
+    let cancelled = false;
+    const parser: PdfParser = createPdfParser();
+    const cache = new PdfPageCacheManager(16);
+    const persister = persisterRef.current;
+
+    const loadPdf = async () => {
+      isRestoredRef.current = false;
+      isProgrammaticScrollRef.current = true;
+      pendingInitialRestoreRef.current = null;
+      pendingZoomAnchorRef.current = null;
+
+      setLoading(true);
+      setLoadError(null);
+      setPdfData(null);
+      setPdfDocumentSource(null);
+      setPageCache(null);
+      setPageInfos([]);
+
+      try {
+        const [parsed, savedProgress] = await Promise.all([
+          parser.load(book.file, { extractCover: false, parseOutline: true }),
+          getProgress(book.id).catch((err) => {
+            console.warn('[PdfReader] Failed to read saved progress:', err);
+            return undefined;
+          }),
+        ]);
+
+        if (cancelled) return;
+
+        const restored = resolveRestoredPdfState(
+          savedProgress,
+          parsed.pageCount,
+          defaultScaleRef.current
+        );
+
+        const firstPage = await parser.getPage(1);
+        if (cancelled) {
+          firstPage?.cleanup();
+          return;
+        }
+        if (!firstPage) {
+          throw new BookLoadError({
+            code: 'PDF_PAGE_LOAD_FAILED',
+            stage: 'load_pages',
+            format: 'pdf',
+            message: 'Unable to load page 1 from PDF document',
+            diagnostics: { bookId: book.id },
+          });
+        }
+
+        const firstVp = firstPage.getViewport({ scale: 1.0 });
+        const defaultViewport: PdfViewport = {
+          width: firstVp.width,
+          height: firstVp.height,
+          rotation: firstVp.rotation,
+          scale: 1.0,
+        };
+        firstPage.cleanup();
+
+        const infos: PageInfo[] = Array.from({ length: parsed.pageCount }, (_, idx) => ({
+          pageNumber: idx + 1,
+          viewport: { ...defaultViewport },
+        }));
+
+        const eagerLimit = Math.min(parsed.pageCount, Math.max(200, restored.page + 15));
+        for (let start = 2; start <= eagerLimit; start += EAGER_VIEWPORT_BATCH_SIZE) {
+          if (cancelled) return;
+          const end = Math.min(eagerLimit, start + EAGER_VIEWPORT_BATCH_SIZE - 1);
+          const batchNumbers: number[] = [];
+          for (let p = start; p <= end; p++) batchNumbers.push(p);
+
+          await Promise.all(
+            batchNumbers.map(async (pageNum) => {
+              const p = await parser.getPage(pageNum);
+              if (!p) return;
+              try {
+                const vp = p.getViewport({ scale: 1.0 });
+                infos[pageNum - 1] = {
+                  pageNumber: pageNum,
+                  viewport: {
+                    width: vp.width,
+                    height: vp.height,
+                    rotation: vp.rotation,
+                    scale: 1.0,
+                  },
+                };
+              } finally {
+                p.cleanup();
+              }
+            })
+          );
+        }
+
+        if (cancelled) return;
+
+        const docSource: PdfDocumentSource = {
+          getPage: (pageNumber: number) => parser.getPage(pageNumber),
+        };
+
+        pdfDataRef.current = parsed;
+        pageInfosRef.current = infos;
+        scaleRef.current = restored.scale;
+        positionRef.current = {
+          page: restored.page,
+          pageOffsetRatio: restored.pageOffsetRatio,
+        };
+        pendingInitialRestoreRef.current = {
+          page: restored.page,
+          pageOffsetRatio: restored.pageOffsetRatio,
+        };
+
+        setPdfData(parsed);
+        setPdfDocumentSource(docSource);
+        setPageCache(cache);
+        setPageInfos(infos);
+        setScale(restored.scale);
+        setCurrentPage(restored.page);
+
+        if (eagerLimit < parsed.pageCount) {
+          void (async () => {
+            const updatedInfos = [...infos];
+            let hasDiff = false;
+            for (let start = eagerLimit + 1; start <= parsed.pageCount; start += EAGER_VIEWPORT_BATCH_SIZE) {
+              if (cancelled) return;
+              const end = Math.min(parsed.pageCount, start + EAGER_VIEWPORT_BATCH_SIZE - 1);
+              const batch: number[] = [];
+              for (let p = start; p <= end; p++) batch.push(p);
+
+              await Promise.all(
+                batch.map(async (pageNum) => {
+                  const p = await parser.getPage(pageNum);
+                  if (!p) return;
+                  try {
+                    const vp = p.getViewport({ scale: 1.0 });
+                    if (
+                      Math.abs(vp.width - defaultViewport.width) > 0.5 ||
+                      Math.abs(vp.height - defaultViewport.height) > 0.5
+                    ) {
+                      hasDiff = true;
+                      updatedInfos[pageNum - 1] = {
+                        pageNumber: pageNum,
+                        viewport: {
+                          width: vp.width,
+                          height: vp.height,
+                          rotation: vp.rotation,
+                          scale: 1.0,
+                        },
+                      };
+                    }
+                  } finally {
+                    p.cleanup();
+                  }
+                })
+              );
+            }
+            if (!cancelled && hasDiff) {
+              pageInfosRef.current = updatedInfos;
+              setPageInfos(updatedInfos);
+            }
+          })();
+        }
+      } catch (error) {
+        if (cancelled) return;
+        const normalized = normalizeBookError(error, {
+          code: 'PDF_CORRUPTED',
+          stage: 'load_document',
+          format: 'pdf',
+          diagnostics: {
+            bookId: book.id,
+            fileSize: book.file?.size,
+            mimeType: book.file?.type || undefined,
+          },
+        });
+        console.error('[PdfReader] Failed to load PDF:', normalized);
+        setLoadError(normalized);
+      } finally {
+        if (!cancelled) {
+          setLoading(false);
+        }
+      }
+    };
+
+    void loadPdf();
+
+    return () => {
+      cancelled = true;
+      void persister.flush();
+      cache.clear();
+      void parser.destroy();
+    };
+  }, [book.id, book.file, retryToken]);
+
+  // Perform initial scroll restoration once VList is mounted with pageInfos
+  useEffect(() => {
+    if (loading || pageInfos.length === 0 || !pendingInitialRestoreRef.current) {
+      return;
+    }
+
+    const restoreTarget = pendingInitialRestoreRef.current;
+    let raf1 = 0;
+    let raf2 = 0;
+    let unlockTimer: ReturnType<typeof setTimeout> | null = null;
+    let cancelled = false;
+
+    raf1 = requestAnimationFrame(() => {
+      raf2 = requestAnimationFrame(() => {
+        if (cancelled) return;
+        pendingInitialRestoreRef.current = null;
+
+        if (vlistRef.current && (restoreTarget.page > 1 || restoreTarget.pageOffsetRatio > 0)) {
+          const offset = computeScrollOffsetForAnchor(
+            pageInfosRef.current,
+            restoreTarget,
+            scaleRef.current
+          );
+          vlistRef.current.scrollTo(offset);
+          lastScrollOffsetRef.current = offset;
+        }
+
+        unlockTimer = setTimeout(() => {
+          if (!cancelled) {
+            isProgrammaticScrollRef.current = false;
+            isRestoredRef.current = true;
+          }
+        }, 120);
+      });
+    });
+
+    return () => {
+      cancelled = true;
+      cancelAnimationFrame(raf1);
+      cancelAnimationFrame(raf2);
+      if (unlockTimer) clearTimeout(unlockTimer);
+    };
+  }, [loading, pageInfos.length]);
+
+  // Maintain exact page + intra-page anchor when scale changes
+  useEffect(() => {
+    const anchor = pendingZoomAnchorRef.current;
+    if (!anchor || loading || pageInfosRef.current.length === 0) {
+      return;
+    }
+
+    let raf1 = 0;
+    let unlockTimer: ReturnType<typeof setTimeout> | null = null;
+    let cancelled = false;
+
+    raf1 = requestAnimationFrame(() => {
+      if (cancelled) return;
+      pendingZoomAnchorRef.current = null;
+
+      if (vlistRef.current) {
+        const offset = computeScrollOffsetForAnchor(pageInfosRef.current, anchor, scale);
+        vlistRef.current.scrollTo(offset);
+        lastScrollOffsetRef.current = offset;
+      }
+
+      unlockTimer = setTimeout(() => {
+        if (!cancelled) {
+          isProgrammaticScrollRef.current = false;
+        }
+      }, 120);
+    });
+
+    return () => {
+      cancelled = true;
+      cancelAnimationFrame(raf1);
+      if (unlockTimer) clearTimeout(unlockTimer);
+    };
+  }, [scale, loading]);
+
+  // Flush pending progress on tab hide / unload
+  useEffect(() => {
+    const persister = persisterRef.current;
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        void persister.flush();
+      }
+    };
+
+    const handlePageHide = () => {
+      void persister.flush();
+    };
+
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    window.addEventListener('pagehide', handlePageHide);
+
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      window.removeEventListener('pagehide', handlePageHide);
+    };
   }, []);
+
+  const handleScroll = useCallback(
+    (offset: number) => {
+      if (offset > lastScrollOffsetRef.current + 12 && offset > 90) {
+        setChromeVisible(false);
+      } else if (offset < lastScrollOffsetRef.current - 12 || offset <= 24) {
+        setChromeVisible(true);
+      }
+      lastScrollOffsetRef.current = offset;
+
+      if (!isRestoredRef.current || isProgrammaticScrollRef.current) {
+        return;
+      }
+
+      const infos = pageInfosRef.current;
+      if (infos.length === 0) return;
+
+      const anchor = computeAnchorFromScrollOffset(infos, offset, scaleRef.current);
+      positionRef.current = {
+        page: anchor.page,
+        pageOffsetRatio: anchor.pageOffsetRatio,
+      };
+      setCurrentPage(anchor.page);
+
+      const snapshot = buildProgressSnapshot(
+        anchor.page,
+        anchor.pageOffsetRatio,
+        scaleRef.current
+      );
+      if (snapshot) {
+        persisterRef.current.schedule(snapshot);
+      }
+    },
+    [buildProgressSnapshot]
+  );
+
+  const applyZoomScale = useCallback(
+    (nextRawScale: number) => {
+      const nextScale = clampPdfScale(nextRawScale, 1.0);
+      if (Math.abs(nextScale - scaleRef.current) < 0.001) return;
+
+      const currentAnchor = { ...positionRef.current };
+      pendingZoomAnchorRef.current = currentAnchor;
+      isProgrammaticScrollRef.current = true;
+      scaleRef.current = nextScale;
+
+      setScale(nextScale);
+      setPdfDefaultScale(nextScale);
+
+      if (isRestoredRef.current) {
+        const snapshot = buildProgressSnapshot(
+          currentAnchor.page,
+          currentAnchor.pageOffsetRatio,
+          nextScale
+        );
+        if (snapshot) {
+          persisterRef.current.schedule(snapshot);
+        }
+      }
+    },
+    [buildProgressSnapshot, setPdfDefaultScale]
+  );
+
+  const handleZoomIn = useCallback(() => {
+    applyZoomScale(scaleRef.current + PDF_SCALE_STEP);
+  }, [applyZoomScale]);
 
   const handleZoomOut = useCallback(() => {
-    setScale((prev) => Math.max(prev - SCALE_STEP, MIN_SCALE));
-  }, []);
+    applyZoomScale(scaleRef.current - PDF_SCALE_STEP);
+  }, [applyZoomScale]);
 
-  // 全屏切换
+  const handleZoomReset = useCallback(() => {
+    applyZoomScale(1.0);
+  }, [applyZoomScale]);
+
+  const handleFitWidth = useCallback(() => {
+    const containerWidth = contentRef.current?.clientWidth ?? window.innerWidth;
+    const availableWidth = Math.max(320, containerWidth - (isPinnedLayout ? 360 : 64));
+    const currentInfo = pageInfosRef.current[Math.max(0, positionRef.current.page - 1)];
+    const pageBaseWidth = currentInfo?.viewport.width ?? 600;
+    const targetScale = availableWidth / Math.max(1, pageBaseWidth);
+    applyZoomScale(targetScale);
+    setZoomPopoverOpen(false);
+  }, [applyZoomScale, isPinnedLayout]);
+
+  const goToPage = useCallback(
+    (pageNumber: number) => {
+      const total = pdfDataRef.current?.pageCount ?? 0;
+      if (total <= 0) return;
+
+      const targetPage = Math.max(1, Math.min(Math.floor(pageNumber), total));
+      const targetAnchor: PdfPositionAnchor = { page: targetPage, pageOffsetRatio: 0 };
+
+      isProgrammaticScrollRef.current = true;
+      positionRef.current = targetAnchor;
+      setCurrentPage(targetPage);
+
+      if (vlistRef.current) {
+        const offset = computeScrollOffsetForAnchor(
+          pageInfosRef.current,
+          targetAnchor,
+          scaleRef.current
+        );
+        vlistRef.current.scrollTo(offset);
+        lastScrollOffsetRef.current = offset;
+      }
+
+      setTimeout(() => {
+        isProgrammaticScrollRef.current = false;
+      }, 100);
+
+      if (isRestoredRef.current) {
+        const snapshot = buildProgressSnapshot(targetPage, 0, scaleRef.current);
+        if (snapshot) {
+          void persisterRef.current.saveNow(snapshot);
+        }
+      }
+    },
+    [buildProgressSnapshot]
+  );
+
   const toggleFullscreen = useCallback(async () => {
     try {
       if (!isFullscreen) {
@@ -187,7 +681,6 @@ export const PdfReader: React.FC<PdfReaderProps> = ({ book, onClose }) => {
     }
   }, [isFullscreen]);
 
-  // 监听全屏变化
   useEffect(() => {
     const handleFullscreenChange = () => {
       setIsFullscreen(!!document.fullscreenElement);
@@ -196,17 +689,19 @@ export const PdfReader: React.FC<PdfReaderProps> = ({ book, onClose }) => {
     return () => document.removeEventListener('fullscreenchange', handleFullscreenChange);
   }, []);
 
-  // 键盘快捷键：Ctrl + Plus/Minus 缩放
+  // Keyboard shortcuts: Ctrl + Plus / Minus / 0, [ toggle TOC, Escape dismiss overlay
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      // 检查是否按下 Ctrl 键（不包括 Cmd 键，避免在 Mac 上冲突）
+      const target = e.target as HTMLElement | null;
+      const inInput =
+        target &&
+        (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable);
+
       if (e.ctrlKey && !e.metaKey) {
-        // 使用 e.code 获取物理按键位置，更可靠
-        // Equal 是 =/+ 键，NumpadAdd 是数字键盘加号
-        // 同时检查 e.key 以处理各种键盘布局
         const isPlus = e.code === 'Equal' || e.code === 'NumpadAdd' || e.key === '+' || e.key === '=';
         const isMinus = e.code === 'Minus' || e.code === 'NumpadSubtract' || e.key === '-';
-        
+        const isZero = e.code === 'Digit0' || e.code === 'Numpad0' || e.key === '0';
+
         if (isPlus) {
           e.preventDefault();
           e.stopPropagation();
@@ -215,264 +710,475 @@ export const PdfReader: React.FC<PdfReaderProps> = ({ book, onClose }) => {
           e.preventDefault();
           e.stopPropagation();
           handleZoomOut();
+        } else if (isZero) {
+          e.preventDefault();
+          e.stopPropagation();
+          handleZoomReset();
+        }
+      } else if (!inInput) {
+        if (e.key === '[') {
+          e.preventDefault();
+          toggleTocVisible();
+        } else if (e.key === 'Escape' && tocVisible && !isPinnedLayout) {
+          setTocVisible(false);
         }
       }
     };
 
-    // 在捕获阶段监听，确保在浏览器默认行为之前拦截
     window.addEventListener('keydown', handleKeyDown, true);
-    
-    return () => {
-      window.removeEventListener('keydown', handleKeyDown, true);
+    return () => window.removeEventListener('keydown', handleKeyDown, true);
+  }, [handleZoomIn, handleZoomOut, handleZoomReset, toggleTocVisible, setTocVisible, tocVisible, isPinnedLayout]);
+
+  // Ctrl + Wheel zoom inside PDF viewport
+  useEffect(() => {
+    const el = contentRef.current;
+    if (!el) return;
+
+    const handleWheel = (e: WheelEvent) => {
+      if (e.ctrlKey || e.metaKey) {
+        e.preventDefault();
+        if (e.deltaY < 0) {
+          handleZoomIn();
+        } else if (e.deltaY > 0) {
+          handleZoomOut();
+        }
+      }
     };
+
+    el.addEventListener('wheel', handleWheel, { passive: false });
+    return () => el.removeEventListener('wheel', handleWheel);
   }, [handleZoomIn, handleZoomOut]);
 
-  // 跳转到指定页面
-  const goToPage = useCallback((pageNumber: number) => {
-    if (pageNumber >= 1 && pageNumber <= (pdfData?.pageCount || 0)) {
-      const index = pageInfos.findIndex(p => p.pageNumber === pageNumber);
-      if (index >= 0 && vlistRef.current) {
-        vlistRef.current.scrollToIndex(index);
-        setCurrentPage(pageNumber);
-      }
-    }
-  }, [pdfData?.pageCount, pageInfos]);
+  const handleClose = useCallback(async () => {
+    await persisterRef.current.flush();
+    onClose();
+  }, [onClose]);
 
-  // 将 PDF outline 转换为 Tree 数据
-  const outlineToTreeData = useCallback((items: PdfOutlineItem[], parentKey = ''): TreeDataNode[] => {
-    return items.map((item, index) => {
-      const key = parentKey ? `${parentKey}-${index}` : `outline-${index}`;
-      return {
-        key,
-        title: item.title,
-        isLeaf: item.items.length === 0,
-        children: item.items.length > 0 ? outlineToTreeData(item.items, key) : undefined,
-        // 存储页码信息用于跳转
-        pageNumber: item.pageNumber,
-      };
-    });
+  const handleRetry = useCallback(() => {
+    setRetryToken((prev) => prev + 1);
   }, []);
 
-  // 处理 Tree 选择
-  const handleTreeSelect = useCallback((_selectedKeys: React.Key[], info: { node: TreeDataNode & { pageNumber?: number } }) => {
-    const pageNumber = info.node.pageNumber;
-    if (pageNumber && !isNaN(pageNumber)) {
-      goToPage(pageNumber);
-    }
-  }, [goToPage]);
+  const handlePageRenderError = useCallback((pageNumber: number, error: Error) => {
+    console.error(`[PdfReader] Page ${pageNumber} render error:`, error);
+  }, []);
 
-  // 计算总进度
-  const totalProgress = useMemo(() => {
-    if (!pdfData) return 0;
-    return Math.round((currentPage / pdfData.pageCount) * 100);
-  }, [currentPage, pdfData]);
+  const filteredOutline = useMemo(() => {
+    const raw = pdfData?.outline ?? [];
+    const trimmed = outlineSearch.trim();
+    return trimmed ? filterPdfOutline(raw, trimmed) : raw;
+  }, [pdfData?.outline, outlineSearch]);
 
-  // 渲染单个页面
-  const renderPageItem = useCallback((pageInfo: PageInfo) => {
-    const height = getPageHeight(pageInfo);
-    const width = pageInfo.viewport.width * scale;
+  const outlineTreeData = useMemo(() => {
+    const convert = (items: PdfOutlineItem[], parentKey = ''): TreeDataNode[] => {
+      return items.map((item, index) => {
+        const key = parentKey ? `${parentKey}-${index}` : `outline-${index}`;
+        return {
+          key,
+          title: (
+            <span style={{ display: 'flex', justifyContent: 'space-between', gap: 8 }}>
+              <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{item.title}</span>
+              <Text type="secondary" style={{ fontSize: 11, flexShrink: 0 }}>
+                {item.pageNumber}
+              </Text>
+            </span>
+          ),
+          isLeaf: item.items.length === 0,
+          children: item.items.length > 0 ? convert(item.items, key) : undefined,
+          pageNumber: item.pageNumber,
+        } as TreeDataNode & { pageNumber: number };
+      });
+    };
+    return convert(filteredOutline);
+  }, [filteredOutline]);
 
+  const handleTreeSelect = useCallback(
+    (_selectedKeys: React.Key[], info: { node: TreeDataNode & { pageNumber?: number } }) => {
+      const pageNumber = info.node.pageNumber;
+      if (pageNumber && !Number.isNaN(pageNumber)) {
+        goToPage(pageNumber);
+        if (!isPinnedLayout) {
+          setTocVisible(false);
+        }
+      }
+    },
+    [goToPage, isPinnedLayout, setTocVisible]
+  );
+
+  const renderPageItem = useCallback(
+    (pageInfo: PageInfo) => {
+      const width = pageInfo.viewport.width * scale;
+      const height = pageInfo.viewport.height * scale;
+
+      return (
+        <PdfPage
+          key={pageInfo.pageNumber}
+          pageNumber={pageInfo.pageNumber}
+          width={width}
+          height={height}
+          scale={scale}
+          pdfDocument={pdfDocumentSource}
+          pageCache={pageCache ?? undefined}
+          onRenderError={handlePageRenderError}
+        />
+      );
+    },
+    [scale, pdfDocumentSource, pageCache, handlePageRenderError]
+  );
+
+  const zoomPresetsContent = (
+    <div style={{ width: 152, display: 'flex', flexDirection: 'column', gap: 4 }}>
+      <Button
+        type="text"
+        size="small"
+        icon={<ColumnWidthOutlined />}
+        onClick={handleFitWidth}
+        style={{ justifyContent: 'flex-start' }}
+      >
+        {t('reader.fitWidth')}
+      </Button>
+      <Divider style={{ margin: '4px 0' }} />
+      {ZOOM_PRESETS.map((preset) => {
+        const isCurrent = Math.abs(scale - preset) < 0.02;
+        return (
+          <Button
+            key={preset}
+            type={isCurrent ? 'primary' : 'text'}
+            size="small"
+            onClick={() => {
+              applyZoomScale(preset);
+              setZoomPopoverOpen(false);
+            }}
+            style={{ justifyContent: 'space-between', display: 'flex' }}
+          >
+            <span>{Math.round(preset * 100)}%</span>
+          </Button>
+        );
+      })}
+    </div>
+  );
+
+  if (loadError) {
     return (
-      <PdfPage
-        key={pageInfo.pageNumber}
-        pageNumber={pageInfo.pageNumber}
-        width={width}
-        height={height - 16} // 减去 margin
-        pdfDocument={{ getPage: pdfParser.getPage.bind(pdfParser) }}
-        isVisible={visiblePagesRef.current.has(pageInfo.pageNumber)}
-        onRenderComplete={() => console.log(`Page ${pageInfo.pageNumber} rendered`)}
-        onRenderError={(error) => console.error(`Page ${pageInfo.pageNumber} error:`, error)}
-      />
+      <div style={{ height: '100vh', overflow: 'auto' }}>
+        <ReaderErrorDisplay error={loadError} onRetry={handleRetry} onBack={handleClose} />
+      </div>
     );
-  }, [scale, getPageHeight]);
+  }
+
+  const glassStyle: React.CSSProperties = {
+    backgroundColor: 'rgba(255, 252, 247, 0.86)',
+    border: `1px solid ${token.colorBorder}`,
+  };
 
   return (
-    <Layout style={{ height: '100vh', overflow: 'hidden' }}>
-      {/* Header */}
-      <Affix>
-        <div
-          style={{
-            padding: '0 24px',
-            height: 56,
-            backgroundColor: token.colorBgContainer,
-            borderBottom: `1px solid ${token.colorBorderSecondary}`,
-            display: 'flex',
-            justifyContent: 'space-between',
-            alignItems: 'center',
-            zIndex: 100,
-          }}
-        >
-          <Button 
-            type="text" 
-            icon={<HomeOutlined />} 
-            onClick={onClose}
-            style={{ marginLeft: -8 }}
-          >
-            {t('nav.backToBookshelf')}
-          </Button>
+    <div
+      ref={contentRef}
+      style={{
+        height: '100vh',
+        width: '100vw',
+        overflow: 'hidden',
+        backgroundColor: token.colorBgLayout,
+        position: 'relative',
+      }}
+    >
+      {/* Top hover reveal strip */}
+      <div
+        className="reader-top-hover-zone"
+        onMouseEnter={() => setChromeVisible(true)}
+      />
 
-          <Text strong style={{ 
-            flex: 1, 
-            textAlign: 'center', 
+      {/* Floating Top Glass Capsule */}
+      <header
+        className={`reader-floating-topbar floating-surface ${chromeVisible ? '' : 'is-hidden'}`}
+        style={{
+          ...glassStyle,
+          left: isPinnedLayout ? 'calc(50% + 167px)' : '50%',
+        }}
+      >
+        <Tooltip title={t('nav.backToBookshelf')}>
+          <Button
+            type="text"
+            shape="circle"
+            icon={<HomeOutlined />}
+            onClick={handleClose}
+            aria-label={t('nav.backToBookshelf')}
+          />
+        </Tooltip>
+
+        <Text
+          strong
+          style={{
+            flex: 1,
+            textAlign: 'center',
             overflow: 'hidden',
             textOverflow: 'ellipsis',
             whiteSpace: 'nowrap',
-            padding: '0 16px',
-          }}>
-            {book.metadata.title}
-          </Text>
-
-          <Space size={16}>
-            <Text type="secondary" style={{ fontSize: 13 }}>
-              {currentPage} / {pdfData?.pageCount || 0}
-            </Text>
-            <Progress
-              percent={totalProgress}
-              size="small"
-              style={{ width: 60 }}
-              showInfo={false}
-            />
-            <Button
-              icon={<ZoomOutOutlined />}
-              onClick={handleZoomOut}
-              disabled={scale <= MIN_SCALE}
-            />
-            <Text style={{ minWidth: 50, textAlign: 'center' }}>
-              {Math.round(scale * 100)}%
-            </Text>
-            <Button
-              icon={<ZoomInOutlined />}
-              onClick={handleZoomIn}
-              disabled={scale >= MAX_SCALE}
-            />
-            <Button
-              icon={isFullscreen ? <FullscreenExitOutlined /> : <FullscreenOutlined />}
-              onClick={toggleFullscreen}
-            />
-          </Space>
-        </div>
-      </Affix>
-
-      <Layout style={{ height: 'calc(100vh - 56px)' }}>
-        {/* 目录侧边栏 */}
-        {tocVisible && (
-          <Sider
-            width={300}
-            style={{
-              backgroundColor: token.colorBgContainer,
-              borderRight: `1px solid ${token.colorBorderSecondary}`,
-              overflow: 'auto',
-              padding: '16px 0',
-            }}
-          >
-            <div style={{ marginBottom: 16, padding: '0 16px' }}>
-              <Title level={5} style={{ margin: 0 }}>{t('reader.toc')}</Title>
-            </div>
-            
-            {(pdfData?.outline?.length || 0) > 0 ? (
-              <div style={{ padding: '0 8px' }}>
-                <Tree
-                  treeData={outlineToTreeData(pdfData?.outline || [])}
-                  onSelect={handleTreeSelect}
-
-                  defaultExpandAll
-                  style={{ backgroundColor: 'transparent' }}
-                />
-              </div>
-            ) : (
-              <div style={{ padding: '0 16px', color: token.colorTextSecondary }}>
-                {t('reader.noToc')}
-              </div>
-            )}
-          </Sider>
-        )}
-        
-        {!tocVisible && (
-          <Button
-            type="text"
-            icon={<MenuUnfoldOutlined />}
-            onClick={() => setTocVisible(true)}
-            style={{
-              position: 'absolute',
-              left: 8,
-              top: 64,
-              zIndex: 101,
-            }}
-          />
-        )}
-
-        {/* 内容区域 */}
-        <Content
-          ref={contentRef}
-          style={{
-            overflow: 'hidden',
-            backgroundColor: token.colorFillTertiary,
-            position: 'relative',
+            padding: '0 8px',
           }}
         >
-          {loading ? (
-            <div style={{ 
-              display: 'flex', 
-              justifyContent: 'center', 
-              alignItems: 'center', 
-              height: '100%' 
-            }}>
-              {t('common.loading')}
-            </div>
-          ) : (
+          {book.metadata.title}
+        </Text>
+
+        <Tooltip title={isFullscreen ? t('reader.exitFullscreen') : t('reader.fullscreen')}>
+          <Button
+            type="text"
+            shape="circle"
+            icon={isFullscreen ? <FullscreenExitOutlined /> : <FullscreenOutlined />}
+            onClick={toggleFullscreen}
+            aria-label={isFullscreen ? t('reader.exitFullscreen') : t('reader.fullscreen')}
+          />
+        </Tooltip>
+      </header>
+
+      {/* Floating Overlay / Pinnable PDF Outline Panel */}
+      <AnimatePresence>
+        {tocVisible && !isPinnedLayout && (
+          <motion.div
+            key="pdf-toc-scrim"
+            className="reader-toc-scrim"
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.18 }}
+            onClick={() => setTocVisible(false)}
+          />
+        )}
+        {tocVisible && (
+          <motion.aside
+            key="pdf-toc-panel"
+            className="reader-floating-toc floating-surface"
+            style={glassStyle}
+            initial={{ opacity: 0, x: -24, scale: 0.98 }}
+            animate={{ opacity: 1, x: 0, scale: 1 }}
+            exit={{ opacity: 0, x: -24, scale: 0.98 }}
+            transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
+          >
             <div
-              ref={listRef}
-              tabIndex={0}
               style={{
-                height: '100%',
-                overflow: 'auto',
-                cursor: 'default',
+                padding: '14px 16px 10px',
+                borderBottom: `1px solid ${token.colorBorderSecondary}`,
+                flexShrink: 0,
               }}
             >
-              <VList
-                ref={vlistRef}
-                data={pageInfos}
-                onScroll={handleScroll}
+              <div
                 style={{
-                  padding: '24px 0',
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                  marginBottom: (pdfData?.outline?.length ?? 0) > 0 ? 10 : 0,
                 }}
               >
-                {renderPageItem}
-              </VList>
+                <Title level={5} style={{ margin: 0 }}>
+                  {t('reader.toc')}
+                </Title>
+                <Space size={4}>
+                  {isWideDesktop && (
+                    <Tooltip title={tocPinned ? t('reader.unpinToc') : t('reader.pinToc')}>
+                      <Button
+                        type="text"
+                        size="small"
+                        icon={
+                          tocPinned ? (
+                            <PushpinFilled style={{ color: token.colorPrimary }} />
+                          ) : (
+                            <PushpinOutlined />
+                          )
+                        }
+                        onClick={() => setTocPinned(!tocPinned)}
+                        aria-label={tocPinned ? t('reader.unpinToc') : t('reader.pinToc')}
+                      />
+                    </Tooltip>
+                  )}
+                  <Tooltip title={t('reader.hideToc')}>
+                    <Button
+                      type="text"
+                      size="small"
+                      icon={<CloseOutlined />}
+                      onClick={() => setTocVisible(false)}
+                      aria-label={t('reader.hideToc')}
+                    />
+                  </Tooltip>
+                </Space>
+              </div>
+
+              {(pdfData?.outline?.length ?? 0) > 0 && (
+                <Input
+                  size="small"
+                  allowClear
+                  prefix={<SearchOutlined style={{ opacity: 0.5 }} />}
+                  placeholder={t('reader.searchToc')}
+                  value={outlineSearch}
+                  onChange={(e) => setOutlineSearch(e.target.value)}
+                />
+              )}
             </div>
-          )}
-          
-          {/* 页面跳转滑块 */}
-          {!loading && pdfData && (
-            <div
+
+            <div style={{ flex: 1, overflow: 'auto', padding: '8px 10px 16px' }}>
+              {outlineTreeData.length > 0 ? (
+                <Tree
+                  treeData={outlineTreeData}
+                  onSelect={handleTreeSelect}
+                  defaultExpandAll
+                  blockNode
+                  style={{ backgroundColor: 'transparent' }}
+                />
+              ) : (
+                <Empty
+                  description={outlineSearch.trim() ? t('reader.noTocMatch') : t('reader.noToc')}
+                  image={Empty.PRESENTED_IMAGE_SIMPLE}
+                  style={{ padding: '32px 0' }}
+                />
+              )}
+            </div>
+          </motion.aside>
+        )}
+      </AnimatePresence>
+
+      {/* Full-Viewport Virtualized PDF Canvas */}
+      <main
+        style={{
+          height: '100%',
+          width: '100%',
+          paddingLeft: isPinnedLayout ? 348 : 0,
+          transition: 'padding-left 0.22s ease',
+        }}
+      >
+        {loading ? (
+          <div
+            style={{
+              display: 'flex',
+              justifyContent: 'center',
+              alignItems: 'center',
+              height: '100%',
+            }}
+          >
+            <Spin size="large" tip={t('common.loading')}>
+              <div style={{ padding: 48 }} />
+            </Spin>
+          </div>
+        ) : (
+          <div tabIndex={0} style={{ height: '100%', overflow: 'hidden', cursor: 'default' }}>
+            <VList
+              ref={vlistRef}
+              data={pageInfos}
+              onScroll={handleScroll}
               style={{
-                position: 'absolute',
-                bottom: 24,
-                left: '50%',
-                transform: 'translateX(-50%)',
-                backgroundColor: token.colorBgContainer,
-                padding: '8px 16px',
-                borderRadius: token.borderRadius,
-                boxShadow: token.boxShadow,
-                display: 'flex',
-                alignItems: 'center',
-                gap: 16,
-                zIndex: 100,
+                height: '100%',
+                padding: `${LIST_TOP_PADDING}px 0 96px`,
               }}
             >
-              <Text type="secondary">{t('reader.page')}</Text>
-              <Slider
-                min={1}
-                max={pdfData.pageCount}
-                value={currentPage}
-                onChange={(value) => goToPage(value)}
-                style={{ width: 200 }}
+              {renderPageItem}
+            </VList>
+          </div>
+        )}
+      </main>
+
+      {/* Floating Bottom Interactive PDF Control Dock */}
+      {!loading && pdfData && (
+        <nav
+          aria-label={t('reader.controls')}
+          className={`reader-floating-dock floating-surface ${chromeVisible ? '' : 'is-quiet'}`}
+          style={{
+            ...glassStyle,
+            left: isPinnedLayout ? 'calc(50% + 167px)' : '50%',
+          }}
+        >
+          <Tooltip title={`${t('reader.toc')} ([)`}>
+            <Button
+              type={tocVisible ? 'primary' : 'text'}
+              shape="circle"
+              size="small"
+              icon={<MenuOutlined />}
+              onClick={toggleTocVisible}
+              aria-label={t('reader.toc')}
+            />
+          </Tooltip>
+
+          <Divider orientation="vertical" style={{ margin: '0 2px' }} />
+
+          {/* Direct editable page jump + live scrubber */}
+          <Space size={6} align="center">
+            <InputNumber
+              size="small"
+              min={1}
+              max={pdfData.pageCount}
+              value={currentPage}
+              controls={false}
+              onChange={(val) => {
+                if (typeof val === 'number' && Number.isFinite(val)) {
+                  goToPage(val);
+                }
+              }}
+              style={{ width: 48, textAlign: 'center' }}
+              aria-label={t('reader.page')}
+            />
+            <Text type="secondary" style={{ fontSize: token.fontSizeSM, whiteSpace: 'nowrap' }}>
+              / {pdfData.pageCount}
+            </Text>
+          </Space>
+
+          <Slider
+            min={1}
+            max={pdfData.pageCount}
+            value={currentPage}
+            onChange={goToPage}
+            style={{ width: 136, margin: '0 6px' }}
+            tooltip={{ formatter: (val) => `${t('reader.page')} ${val}` }}
+          />
+
+          <Divider orientation="vertical" style={{ margin: '0 2px' }} />
+
+          {/* Rich Zoom Control Pill */}
+          <Space size={2} align="center">
+            <Tooltip title={`${t('reader.zoomOut')} (Ctrl -)`}>
+              <Button
+                type="text"
+                shape="circle"
+                size="small"
+                icon={<ZoomOutOutlined />}
+                onClick={handleZoomOut}
+                disabled={scale <= PDF_SCALE_MIN}
+                aria-label={t('reader.zoomOut')}
               />
-              <Text>{currentPage} / {pdfData.pageCount}</Text>
-            </div>
-          )}
-        </Content>
-      </Layout>
-    </Layout>
+            </Tooltip>
+
+            <Popover
+              content={zoomPresetsContent}
+              trigger="click"
+              placement="top"
+              open={zoomPopoverOpen}
+              onOpenChange={setZoomPopoverOpen}
+            >
+              <Tooltip title={t('reader.zoomPresets')}>
+                <Button
+                  type="text"
+                  size="small"
+                  style={{
+                    minWidth: 54,
+                    fontWeight: 600,
+                    fontSize: token.fontSizeSM,
+                    borderRadius: 999,
+                  }}
+                >
+                  {Math.round(scale * 100)}%
+                </Button>
+              </Tooltip>
+            </Popover>
+
+            <Tooltip title={`${t('reader.zoomIn')} (Ctrl +)`}>
+              <Button
+                type="text"
+                shape="circle"
+                size="small"
+                icon={<ZoomInOutlined />}
+                onClick={handleZoomIn}
+                disabled={scale >= PDF_SCALE_MAX}
+                aria-label={t('reader.zoomIn')}
+              />
+            </Tooltip>
+          </Space>
+        </nav>
+      )}
+    </div>
   );
 };

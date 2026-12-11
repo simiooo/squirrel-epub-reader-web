@@ -15,6 +15,8 @@ interface ConnectorConfigFormProps {
   editingConnector?: StoredConnector | null;
   onSubmit: (connector: Omit<StoredConnector, 'id' | 'createdAt'>) => Promise<void>;
   onCancel: () => void;
+  /** When true, renders inline inside a parent Drawer/panel instead of opening a nested Modal */
+  inline?: boolean;
 }
 
 interface FormValues {
@@ -31,6 +33,7 @@ export const ConnectorConfigForm: React.FC<ConnectorConfigFormProps> = ({
   editingConnector,
   onSubmit,
   onCancel,
+  inline = false,
 }) => {
   const { t } = useTranslation();
   const { token } = theme.useToken();
@@ -38,56 +41,78 @@ export const ConnectorConfigForm: React.FC<ConnectorConfigFormProps> = ({
   const [loading, setLoading] = useState(false);
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<{ success: boolean; message?: string } | null>(null);
-  const [currentStep, setCurrentStep] = useState(0);
-  const [authStatus, setAuthStatus] = useState<AuthStatus>('unauthenticated');
-  const [savedSettings, setSavedSettings] = useState<Record<string, unknown> | null>(null);
-  const [tempConnectorId, setTempConnectorId] = useState<string | null>(null);
+  const [currentStep, setCurrentStep] = useState(
+    () => (editingConnector?.authStatus === 'authenticated' ? 1 : 0)
+  );
+  const [authStatus, setAuthStatus] = useState<AuthStatus>(
+    () => (editingConnector?.authStatus as AuthStatus) || 'unauthenticated'
+  );
+  const [savedSettings, setSavedSettings] = useState<Record<string, unknown> | null>(
+    () => editingConnector?.settings ?? null
+  );
+  const [tempConnectorId, setTempConnectorId] = useState<string | null>(
+    () => editingConnector?.id ?? null
+  );
 
   const requiresOAuth = connectorTypeInfo?.authMethods.includes('oauth2');
 
-  useEffect(() => {
-    if (visible) {
-      if (editingConnector) {
-        form.setFieldsValue({
-          name: editingConnector.name,
-          authStatus: editingConnector.authStatus,
-          ...editingConnector.settings,
-        });
-        setAuthStatus((editingConnector.authStatus as AuthStatus) || 'unauthenticated');
-        setSavedSettings(editingConnector.settings);
-        setTempConnectorId(editingConnector.id);
-        setCurrentStep(editingConnector.authStatus === 'authenticated' ? 1 : 0);
-      } else {
-        form.resetFields();
-        setAuthStatus('unauthenticated');
-        setSavedSettings(null);
-        setTempConnectorId(null);
-        setCurrentStep(0);
-        if (connectorTypeInfo) {
-          const defaultValues: Record<string, unknown> = {};
-          connectorTypeInfo.requiredSettings.forEach(field => {
-            if (field.defaultValue !== undefined) {
-              defaultValues[field.key] = field.defaultValue;
-            }
-          });
-          connectorTypeInfo.optionalSettings.forEach(field => {
-            if (field.defaultValue !== undefined) {
-              defaultValues[field.key] = field.defaultValue;
-            }
-          });
-          form.setFieldsValue(defaultValues as unknown as FormValues);
-        }
+  const getConnectorInstance = useCallback(
+    (type: string, id: string, settings: Record<string, unknown>) => {
+      const config = {
+        id,
+        name: form.getFieldValue('name') || type,
+        type,
+        settings,
+        createdAt: new Date(),
+      };
+
+      switch (type) {
+        case 's3':
+          return new S3Connector(config);
+        case 'dropbox':
+          return new DropboxConnector(config);
+        case 'googledrive':
+          return new GoogleDriveConnector(config);
+        default:
+          return null;
       }
-      setTestResult(null);
+    },
+    [form]
+  );
+
+  useEffect(() => {
+    if (!visible) return;
+
+    if (editingConnector) {
+      form.setFieldsValue({
+        name: editingConnector.name,
+        authStatus: editingConnector.authStatus,
+        ...editingConnector.settings,
+      });
+    } else {
+      form.resetFields();
+      if (connectorTypeInfo) {
+        const defaultValues: Record<string, unknown> = {};
+        connectorTypeInfo.requiredSettings.forEach((field) => {
+          if (field.defaultValue !== undefined) {
+            defaultValues[field.key] = field.defaultValue;
+          }
+        });
+        connectorTypeInfo.optionalSettings.forEach((field) => {
+          if (field.defaultValue !== undefined) {
+            defaultValues[field.key] = field.defaultValue;
+          }
+        });
+        form.setFieldsValue(defaultValues as unknown as FormValues);
+      }
     }
   }, [visible, editingConnector, connectorTypeInfo, form]);
 
-  // 处理OAuth回调
   useEffect(() => {
     const handleOAuthCallback = async (event: MessageEvent) => {
       if (event.data?.type === 'OAUTH_CALLBACK') {
         const { code, state, error } = event.data;
-        
+
         if (error) {
           setAuthStatus('error');
           message.error(t('cloudStorage.config.authFailed', { error }));
@@ -97,7 +122,7 @@ export const ConnectorConfigForm: React.FC<ConnectorConfigFormProps> = ({
         if (code && tempConnectorId) {
           setAuthStatus('authenticating');
           try {
-            const connector = await getConnectorInstance(connectorType, tempConnectorId, savedSettings || {});
+            const connector = getConnectorInstance(connectorType, tempConnectorId, savedSettings || {});
             if (connector && 'handleAuthCallback' in connector) {
               const success = await connector.handleAuthCallback({ code, state });
               if (success) {
@@ -119,28 +144,7 @@ export const ConnectorConfigForm: React.FC<ConnectorConfigFormProps> = ({
 
     window.addEventListener('message', handleOAuthCallback);
     return () => window.removeEventListener('message', handleOAuthCallback);
-  }, [connectorType, tempConnectorId, savedSettings, t]);
-
-  const getConnectorInstance = useCallback((type: string, id: string, settings: Record<string, unknown>) => {
-    const config = {
-      id,
-      name: form.getFieldValue('name') || type,
-      type,
-      settings,
-      createdAt: new Date(),
-    };
-
-    switch (type) {
-      case 's3':
-        return new S3Connector(config);
-      case 'dropbox':
-        return new DropboxConnector(config);
-      case 'googledrive':
-        return new GoogleDriveConnector(config);
-      default:
-        return null;
-    }
-  }, [form]);
+  }, [connectorType, tempConnectorId, savedSettings, t, getConnectorInstance]);
 
   const handleTestConnection = async () => {
     try {
@@ -155,7 +159,7 @@ export const ConnectorConfigForm: React.FC<ConnectorConfigFormProps> = ({
     try {
       const values = form.getFieldsValue();
       const settings: Record<string, unknown> = {};
-      Object.keys(values).forEach(key => {
+      Object.keys(values).forEach((key) => {
         if (key !== 'name') {
           settings[key] = values[key];
         }
@@ -165,16 +169,11 @@ export const ConnectorConfigForm: React.FC<ConnectorConfigFormProps> = ({
       if (connector && 'testConnection' in connector) {
         const result = await connector.testConnection();
         setTestResult(result);
-        console.log('Test connection result:', result);
         if (result.success) {
-          // 对于非OAuth认证方式（如S3），测试连接成功即视为已认证
           if (!requiresOAuth) {
-            console.log('Test successful, setting authStatus to authenticated');
-            // 更新表单字段，然后自动提交
             form.setFieldsValue({ authStatus: 'authenticated' });
             setAuthStatus('authenticated');
             setCurrentStep(1);
-            // 自动触发表单提交
             form.submit();
           } else {
             message.success(t('cloudStorage.config.connectionSuccess'));
@@ -200,14 +199,13 @@ export const ConnectorConfigForm: React.FC<ConnectorConfigFormProps> = ({
     }
 
     const values = form.getFieldsValue();
-      const settings: Record<string, unknown> = {};
-      Object.keys(values).forEach(key => {
-        if (key !== 'name') {
-          settings[key] = values[key];
-        }
-      });
+    const settings: Record<string, unknown> = {};
+    Object.keys(values).forEach((key) => {
+      if (key !== 'name') {
+        settings[key] = values[key];
+      }
+    });
 
-    // 先保存配置
     const connectorId = editingConnector?.id || `${connectorType}-${Date.now()}`;
     setTempConnectorId(connectorId);
     setSavedSettings(settings);
@@ -217,9 +215,7 @@ export const ConnectorConfigForm: React.FC<ConnectorConfigFormProps> = ({
       const connector = getConnectorInstance(connectorType, connectorId, settings);
       if (connector && 'authenticate' in connector) {
         await connector.authenticate();
-        // OAuth流程会在handleOAuthCallback中完成
       } else {
-        // S3 不需要OAuth
         setAuthStatus('authenticated');
         setCurrentStep(1);
       }
@@ -240,7 +236,7 @@ export const ConnectorConfigForm: React.FC<ConnectorConfigFormProps> = ({
       setAuthStatus('unauthenticated');
       setCurrentStep(0);
       message.success(t('cloudStorage.config.disconnected'));
-    } catch (_error) {
+    } catch {
       message.error(t('common.error'));
     }
   };
@@ -251,14 +247,12 @@ export const ConnectorConfigForm: React.FC<ConnectorConfigFormProps> = ({
       setLoading(true);
 
       const settings: Record<string, unknown> = {};
-      Object.keys(values).forEach(key => {
-        // 排除 name 和 authStatus，只保留实际的配置项
+      Object.keys(values).forEach((key) => {
         if (key !== 'name' && key !== 'authStatus') {
           settings[key] = values[key];
         }
       });
 
-      // 优先使用表单中的 authStatus，否则使用 state
       const finalAuthStatus = (values.authStatus as AuthStatus) || authStatus;
 
       const connector: Omit<StoredConnector, 'id' | 'createdAt'> = {
@@ -268,7 +262,6 @@ export const ConnectorConfigForm: React.FC<ConnectorConfigFormProps> = ({
         authStatus: finalAuthStatus,
       };
 
-      console.log('Saving connector with authStatus:', finalAuthStatus, connector);
       await onSubmit(connector);
       form.resetFields();
     } catch (error) {
@@ -278,7 +271,15 @@ export const ConnectorConfigForm: React.FC<ConnectorConfigFormProps> = ({
     }
   };
 
-  const renderSettingField = (field: { key: string; label: string; type: string; description?: string; required: boolean; placeholder?: string; options?: { label: string; value: string }[] }) => {
+  const renderSettingField = (field: {
+    key: string;
+    label: string;
+    type: string;
+    description?: string;
+    required: boolean;
+    placeholder?: string;
+    options?: { label: string; value: string }[];
+  }) => {
     switch (field.type) {
       case 'password':
         return (
@@ -327,7 +328,7 @@ export const ConnectorConfigForm: React.FC<ConnectorConfigFormProps> = ({
             help={field.description}
           >
             <Select placeholder={field.placeholder}>
-              {field.options?.map(opt => (
+              {field.options?.map((opt) => (
                 <Select.Option key={opt.value} value={opt.value}>
                   {opt.label}
                 </Select.Option>
@@ -368,34 +369,25 @@ export const ConnectorConfigForm: React.FC<ConnectorConfigFormProps> = ({
   const getAuthStatusTag = () => {
     switch (authStatus) {
       case 'authenticated':
-        return <Alert type="success" message={t('cloudStorage.authenticated')} icon={<CheckCircleOutlined />} showIcon />;
+        return <Alert type="success" title={t('cloudStorage.authenticated')} icon={<CheckCircleOutlined />} showIcon />;
       case 'authenticating':
-        return <Alert type="info" message={t('cloudStorage.authenticating')} icon={<LoadingOutlined />} showIcon />;
+        return <Alert type="info" title={t('cloudStorage.authenticating')} icon={<LoadingOutlined />} showIcon />;
       case 'expired':
-        return <Alert type="warning" message={t('cloudStorage.expired')} showIcon />;
+        return <Alert type="warning" title={t('cloudStorage.expired')} showIcon />;
       case 'error':
-        return <Alert type="error" message={t('cloudStorage.error')} showIcon />;
+        return <Alert type="error" title={t('cloudStorage.error')} showIcon />;
       default:
-        return <Alert type="info" message={t('cloudStorage.unauthenticated')} showIcon />;
+        return <Alert type="info" title={t('cloudStorage.unauthenticated')} showIcon />;
     }
   };
 
-  return (
-    <Modal
-      title={editingConnector 
-        ? t('cloudStorage.edit') 
-        : t('cloudStorage.config.title', { name: connectorTypeInfo?.displayName || connectorType })}
-      open={visible}
-      onCancel={onCancel}
-      footer={null}
-      width={650}
-      zIndex={1200}
-    >
+  const formBody = (
+    <>
       {requiresOAuth && (
         <Steps
           current={currentStep}
           size="small"
-          style={{ marginBottom: 24 }}
+          style={{ marginBottom: 20 }}
           items={[
             { title: t('cloudStorage.config.title', { name: '' }) },
             { title: t('cloudStorage.authenticated') },
@@ -403,12 +395,7 @@ export const ConnectorConfigForm: React.FC<ConnectorConfigFormProps> = ({
         />
       )}
 
-      <Form
-        form={form}
-        layout="vertical"
-        onFinish={handleSubmit}
-      >
-        {/* 隐藏的 authStatus 字段，用于在测试连接成功后自动提交 */}
+      <Form form={form} layout="vertical" onFinish={handleSubmit}>
         <Form.Item name="authStatus" hidden>
           <Input />
         </Form.Item>
@@ -421,33 +408,23 @@ export const ConnectorConfigForm: React.FC<ConnectorConfigFormProps> = ({
           <Input placeholder={t('cloudStorage.namePlaceholder')} />
         </Form.Item>
 
-        <Divider>{t('cloudStorage.type')}</Divider>
+        <Divider style={{ margin: '12px 0 16px' }}>{t('cloudStorage.type')}</Divider>
 
         {connectorTypeInfo?.requiredSettings.map(renderSettingField)}
         {connectorTypeInfo?.optionalSettings.map(renderSettingField)}
 
         {requiresOAuth && (
           <>
-            <Divider>{t('cloudStorage.authenticated')}</Divider>
-            
+            <Divider style={{ margin: '12px 0 16px' }}>{t('cloudStorage.authenticated')}</Divider>
             {getAuthStatusTag()}
-
-            <Form.Item style={{ marginTop: 16 }}>
+            <Form.Item style={{ marginTop: 12 }}>
               <Space>
                 {authStatus === 'unauthenticated' || authStatus === 'expired' || authStatus === 'error' ? (
-                  <Button
-                    type="primary"
-                    icon={<LoginOutlined />}
-                    onClick={handleAuthenticate}
-                  >
+                  <Button type="primary" icon={<LoginOutlined />} onClick={handleAuthenticate}>
                     {t('cloudStorage.authenticated')}
                   </Button>
                 ) : authStatus === 'authenticated' ? (
-                  <Button
-                    danger
-                    icon={<DisconnectOutlined />}
-                    onClick={handleDisconnect}
-                  >
+                  <Button danger icon={<DisconnectOutlined />} onClick={handleDisconnect}>
                     {t('cloudStorage.config.disconnect')}
                   </Button>
                 ) : (
@@ -462,13 +439,12 @@ export const ConnectorConfigForm: React.FC<ConnectorConfigFormProps> = ({
 
         {!requiresOAuth && (
           <>
-            <Divider>{t('cloudStorage.sync')}</Divider>
-
+            <Divider style={{ margin: '12px 0 16px' }}>{t('cloudStorage.sync')}</Divider>
             <Form.Item>
-              <Space>
+              <Space wrap>
                 <Button onClick={handleTestConnection} loading={testing}>
-                  {testing ? <LoadingOutlined /> : <CheckCircleOutlined />}
-                  {' '}{t('cloudStorage.config.testConnection')}
+                  {testing ? <LoadingOutlined /> : <CheckCircleOutlined />}{' '}
+                  {t('cloudStorage.config.testConnection')}
                 </Button>
                 {testResult && (
                   <span style={{ color: testResult.success ? token.colorSuccess : token.colorError }}>
@@ -480,14 +456,12 @@ export const ConnectorConfigForm: React.FC<ConnectorConfigFormProps> = ({
           </>
         )}
 
-        <Form.Item>
+        <Form.Item style={{ marginBottom: 0 }}>
           <Space style={{ width: '100%', justifyContent: 'flex-end' }}>
-            <Button onClick={onCancel}>
-              {t('common.cancel')}
-            </Button>
-            <Button 
-              type="primary" 
-              htmlType="submit" 
+            <Button onClick={onCancel}>{t('common.cancel')}</Button>
+            <Button
+              type="primary"
+              htmlType="submit"
               loading={loading}
               disabled={requiresOAuth ? authStatus !== 'authenticated' : !testResult?.success && !editingConnector}
             >
@@ -496,6 +470,27 @@ export const ConnectorConfigForm: React.FC<ConnectorConfigFormProps> = ({
           </Space>
         </Form.Item>
       </Form>
+    </>
+  );
+
+  if (inline) {
+    return visible ? <div>{formBody}</div> : null;
+  }
+
+  return (
+    <Modal
+      title={
+        editingConnector
+          ? t('cloudStorage.edit')
+          : t('cloudStorage.config.title', { name: connectorTypeInfo?.displayName || connectorType })
+      }
+      open={visible}
+      onCancel={onCancel}
+      footer={null}
+      width={650}
+      zIndex={1200}
+    >
+      {formBody}
     </Modal>
   );
 };

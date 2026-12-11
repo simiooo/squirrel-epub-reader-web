@@ -1,47 +1,69 @@
-import React from 'react';
-import { Select } from 'antd';
+import React, { useMemo } from 'react';
+import { Button, Dropdown, Tooltip } from 'antd';
+import type { MenuProps } from 'antd';
 import { useTranslation } from 'react-i18next';
-import { GlobalOutlined } from '@ant-design/icons';
+import { GlobalOutlined, CheckOutlined } from '@ant-design/icons';
 
-const { Option } = Select;
-
-const languages = [
-  { value: 'zh', label: '中文' },
-  { value: 'en', label: 'English' },
-  { value: 'ko', label: '한국어' },
-  { value: 'ja', label: '日本語' },
-  { value: 'es', label: 'Español' },
-  { value: 'fr', label: 'Français' },
+const LANGUAGES = [
+  { value: 'zh', label: '中文', short: '中' },
+  { value: 'en', label: 'English', short: 'EN' },
+  { value: 'ko', label: '한국어', short: 'KO' },
+  { value: 'ja', label: '日本語', short: 'JA' },
+  { value: 'es', label: 'Español', short: 'ES' },
+  { value: 'fr', label: 'Français', short: 'FR' },
 ];
 
 const getCurrentLang = (lang: string): string => {
   const langCode = lang.split('-')[0];
-  const supportedLangs = ['zh', 'en', 'ko', 'ja', 'es', 'fr'];
-  return supportedLangs.includes(langCode) ? langCode : 'zh';
+  return LANGUAGES.some((item) => item.value === langCode) ? langCode : 'zh';
 };
 
 export const LanguageSwitcher: React.FC = () => {
-  const { i18n } = useTranslation();
+  const { i18n, t } = useTranslation();
   const currentLang = getCurrentLang(i18n.language);
+  const currentInfo = LANGUAGES.find((item) => item.value === currentLang) ?? LANGUAGES[0];
 
-  const changeLanguage = (lang: string) => {
-    i18n.changeLanguage(lang);
-  };
+  const menuItems: MenuProps['items'] = useMemo(
+    () =>
+      LANGUAGES.map((lang) => ({
+        key: lang.value,
+        label: (
+          <span
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 16,
+              minWidth: 96,
+              fontWeight: lang.value === currentLang ? 600 : 400,
+            }}
+          >
+            <span>{lang.label}</span>
+            {lang.value === currentLang && <CheckOutlined style={{ fontSize: 12 }} />}
+          </span>
+        ),
+      })),
+    [currentLang]
+  );
 
   return (
-    <Select
-      value={currentLang}
-      onChange={changeLanguage}
-      style={{ width: 120 }}
-      bordered={false}
-      suffixIcon={<GlobalOutlined />}
+    <Dropdown
+      menu={{
+        items: menuItems,
+        selectedKeys: [currentLang],
+        onClick: ({ key }) => {
+          void i18n.changeLanguage(key);
+        },
+      }}
+      trigger={['click']}
+      placement="bottomRight"
     >
-      {languages.map((lang) => (
-        <Option key={lang.value} value={lang.value}>
-          {lang.label}
-        </Option>
-      ))}
-    </Select>
+      <Tooltip title={t('settings.language', { defaultValue: currentInfo.label })}>
+        <Button type="text" icon={<GlobalOutlined />} aria-label="Language">
+          {currentInfo.short}
+        </Button>
+      </Tooltip>
+    </Dropdown>
   );
 };
 

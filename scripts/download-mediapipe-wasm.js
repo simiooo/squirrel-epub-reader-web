@@ -14,7 +14,7 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 // WASM version (should match package.json version)
-const WASM_VERSION = '0.10.32';
+const WASM_VERSION = '1.3.0';
 
 // WASM files to download
 const WASM_FILES = [

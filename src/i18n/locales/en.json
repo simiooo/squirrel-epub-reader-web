@@ -44,11 +44,26 @@
     "noBooks": "No books yet, please import EPUB or PDF files",
     "loadBookFailed": "Failed to load book",
     "bookNotFound": "Book not found",
-    "bookNotExist": "Book does not exist"
+    "bookNotExist": "Book does not exist",
+    "alreadyExists": "Book \"{{title}}\" already exists in your local bookshelf",
+    "searchPlaceholder": "Search title or author...",
+    "filterAll": "All",
+    "noMatchingBooks": "No matching books found",
+    "dropToImport": "Drop to import books",
+    "dropToImportHint": "Supports dropping one or more .epub or .pdf files",
+    "addMoreFiles": "Add Files",
+    "importCount": "Import All ({{count}})",
+    "importBatchSuccess": "Imported {{count}} books successfully",
+    "readyToImport": "Ready",
+    "duplicateBadge": "Exists"
   },
   "reader": {
     "showToc": "Show Table of Contents",
     "hideToc": "Hide Table of Contents",
+    "pinToc": "Pin Table of Contents",
+    "unpinToc": "Float Table of Contents",
+    "searchToc": "Search contents...",
+    "noTocMatch": "No matching sections",
     "tableOfContents": "Table of Contents",
     "previous": "Previous Chapter",
     "next": "Next Chapter",
@@ -59,7 +74,161 @@
     "chapterNotFound": "Target chapter not found",
     "toc": "Table of Contents",
     "noToc": "No Table of Contents",
-    "page": "Page"
+    "page": "Page",
+    "controls": "Reading Controls",
+    "displaySettings": "Theme & Typography",
+    "theme": "Reading Theme",
+    "themes": {
+      "paper": "Paper",
+      "light": "Light",
+      "sage": "Sage",
+      "dark": "Dark"
+    },
+    "fontSize": "Font Size",
+    "lineHeight": "Line Height",
+    "lineHeightCompact": "Compact",
+    "lineHeightStandard": "Standard",
+    "lineHeightRelaxed": "Relaxed",
+    "contentWidth": "Content Width",
+    "widthNarrow": "Narrow",
+    "widthStandard": "Standard",
+    "widthWide": "Wide",
+    "resetSettings": "Reset to Defaults",
+    "resetZoom": "Reset zoom to 100%",
+    "zoomIn": "Zoom In",
+    "zoomOut": "Zoom Out",
+    "zoomPresets": "Zoom Presets",
+    "fitWidth": "Fit Width",
+    "fullscreen": "Fullscreen",
+    "exitFullscreen": "Exit Fullscreen",
+    "loadingPage": "Loading page {{page}}...",
+    "pageRenderFailed": "Failed to render page {{page}}"
+  },
+  "errors": {
+    "retry": "Retry",
+    "stageLabel": "Stage",
+    "diagnosticDetails": "Diagnostic Details (for troubleshooting)",
+    "diagnosticSummary": "Diagnostics",
+    "copyDiagnostics": "Copy Diagnostics",
+    "copied": "Copied",
+    "diagnosticsCopied": "Diagnostic details copied to clipboard",
+    "diagnosticsCopyFailed": "Failed to copy diagnostics",
+    "defaultSuggestion": "Please verify the file integrity or try re-importing the book.",
+    "bookNotFound": {
+      "title": "Book Not Found",
+      "description": "No matching book record was found in local storage. It may have been deleted.",
+      "suggestion": "Return to the bookshelf to verify your library or re-import the file."
+    },
+    "fileMissing": {
+      "title": "Book File Missing",
+      "description": "The book entry exists, but its file data is missing.",
+      "suggestion": "Delete this entry and re-import the original file."
+    },
+    "fileEmpty": {
+      "title": "Empty File (0 bytes)",
+      "description": "The file contains no data and may be incomplete or corrupted.",
+      "suggestion": "Verify the source file size is non-zero and try importing again."
+    },
+    "fileReadError": {
+      "title": "File Read Error",
+      "description": "The browser failed to read bytes from the stored book file.",
+      "suggestion": "Try retrying or re-importing the file."
+    },
+    "unsupportedFormat": {
+      "title": "Unsupported File Format",
+      "description": "The file header does not match a valid EPUB (ZIP) or PDF signature.",
+      "suggestion": "Ensure the file is a valid .epub or .pdf document."
+    },
+    "formatMismatch": {
+      "title": "File Format Mismatch",
+      "description": "The file's binary header does not match its extension or stored format.",
+      "suggestion": "Check that the file was not corrupted or misnamed."
+    },
+    "epubInvalidZip": {
+      "title": "Corrupted or Invalid EPUB Archive",
+      "description": "Could not unpack the EPUB ZIP archive; the file may be truncated or corrupted.",
+      "suggestion": "Test the archive with a ZIP utility or re-download the EPUB file."
+    },
+    "epubMissingContainer": {
+      "title": "Missing EPUB container.xml",
+      "description": "META-INF/container.xml was not found and no fallback .opf package exists in the archive.",
+      "suggestion": "Re-export or repair the EPUB with Calibre and import again."
+    },
+    "epubInvalidContainer": {
+      "title": "Invalid EPUB container.xml",
+      "description": "Could not locate a valid OPF package path inside META-INF/container.xml.",
+      "suggestion": "Repair the EPUB structure using Calibre and try again."
+    },
+    "epubMissingOpf": {
+      "title": "Missing EPUB OPF Package",
+      "description": "The OPF package referenced by container.xml does not exist in the archive.",
+      "suggestion": "Repackage the EPUB with Calibre and re-import."
+    },
+    "epubInvalidOpf": {
+      "title": "Invalid EPUB OPF Manifest",
+      "description": "The OPF package contains no valid manifest or reading spine.",
+      "suggestion": "Check the EPUB file integrity or convert it again."
+    },
+    "epubEmptySpine": {
+      "title": "Empty EPUB Reading Spine",
+      "description": "No chapter order was found in the EPUB OPF package.",
+      "suggestion": "Verify that the EPUB contains readable content."
+    },
+    "epubNoReadableChapters": {
+      "title": "No Readable Chapters Found",
+      "description": "All spine chapter files were missing or could not be extracted.",
+      "suggestion": "Expand Diagnostic Details below to inspect missing chapter paths."
+    },
+    "epubDrmEncrypted": {
+      "title": "DRM-Protected EPUB",
+      "description": "This EPUB contains DRM-encrypted content that cannot be decrypted by the reader.",
+      "suggestion": "Please use a DRM-free EPUB file."
+    },
+    "epubParseError": {
+      "title": "EPUB Parse Failed",
+      "description": "An error occurred while parsing the EPUB content.",
+      "suggestion": "Expand Diagnostic Details below to see the failing stage and error cause."
+    },
+    "pdfInvalidHeader": {
+      "title": "Invalid PDF File Header",
+      "description": "The file does not contain a valid %PDF- signature.",
+      "suggestion": "Verify the file opens in a standard PDF viewer."
+    },
+    "pdfCorrupted": {
+      "title": "Corrupted or Unreadable PDF",
+      "description": "PDF.js could not parse this PDF document.",
+      "suggestion": "Try re-saving or printing the file to a fresh PDF and importing again."
+    },
+    "pdfPasswordRequired": {
+      "title": "Password-Protected PDF",
+      "description": "This PDF requires a password to open, which is not yet supported.",
+      "suggestion": "Remove the password restriction from the PDF and import again."
+    },
+    "pdfWorkerLoadFailed": {
+      "title": "PDF Engine Initialization Failed",
+      "description": "Failed to load the local PDF.js worker script.",
+      "suggestion": "Click Retry or refresh the page. If it persists, clear site cache."
+    },
+    "pdfEmptyDocument": {
+      "title": "Empty PDF Document (0 Pages)",
+      "description": "This PDF contains no renderable pages.",
+      "suggestion": "Verify that the source PDF file is valid."
+    },
+    "pdfPageLoadFailed": {
+      "title": "PDF Page Load Failed",
+      "description": "Could not load page metadata from the PDF document.",
+      "suggestion": "Click Retry or check Diagnostic Details below."
+    },
+    "pdfRenderFailed": {
+      "title": "PDF Page Render Failed",
+      "description": "An error occurred while rendering a PDF page.",
+      "suggestion": "Try reloading or adjusting the zoom level."
+    },
+    "unknownError": {
+      "title": "Unexpected Error Loading Book",
+      "description": "An unexpected error prevented the book from opening.",
+      "suggestion": "Expand Diagnostic Details to copy the report for troubleshooting, or click Retry."
+    }
   },
   "gesture": {
     "title": "Gesture Control",
@@ -76,7 +245,10 @@
     "off": "Off"
   },
   "settings": {
-    "title": "Settings"
+    "title": "Settings",
+    "readerDefaults": "Reading",
+    "pdfDefaultScale": "Default PDF Zoom",
+    "language": "Switch Language"
   },
   "cloudStorage": {
     "title": "Cloud Storage Management",

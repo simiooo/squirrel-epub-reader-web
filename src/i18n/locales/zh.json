@@ -44,11 +44,26 @@
     "noBooks": "暂无书籍，请导入EPUB或PDF文件",
     "loadBookFailed": "加载书籍失败",
     "bookNotFound": "书籍未找到",
-    "bookNotExist": "书籍不存在"
+    "bookNotExist": "书籍不存在",
+    "alreadyExists": "书籍 \"{{title}}\" 已经存在于本地书架中",
+    "searchPlaceholder": "搜索书名或作者...",
+    "filterAll": "全部",
+    "noMatchingBooks": "没有找到匹配的书籍",
+    "dropToImport": "松开以导入书籍",
+    "dropToImportHint": "支持批量拖入 .epub 或 .pdf 文件",
+    "addMoreFiles": "继续添加",
+    "importCount": "导入全部 ({{count}})",
+    "importBatchSuccess": "已成功导入 {{count}} 本书籍",
+    "readyToImport": "可导入",
+    "duplicateBadge": "已存在"
   },
   "reader": {
     "showToc": "显示目录",
     "hideToc": "隐藏目录",
+    "pinToc": "固定目录栏",
+    "unpinToc": "切换为悬浮目录",
+    "searchToc": "搜索目录...",
+    "noTocMatch": "未找到匹配目录",
     "tableOfContents": "目录",
     "previous": "上一章",
     "next": "下一章",
@@ -59,7 +74,161 @@
     "chapterNotFound": "未找到目标章节",
     "toc": "目录",
     "noToc": "暂无目录",
-    "page": "页码"
+    "page": "页码",
+    "controls": "阅读控制栏",
+    "displaySettings": "阅读主题与排版",
+    "theme": "阅读主题",
+    "themes": {
+      "paper": "暖纸",
+      "light": "纯白",
+      "sage": "护眼绿",
+      "dark": "深色"
+    },
+    "fontSize": "字号",
+    "lineHeight": "行高",
+    "lineHeightCompact": "紧凑",
+    "lineHeightStandard": "标准",
+    "lineHeightRelaxed": "宽松",
+    "contentWidth": "阅读宽度",
+    "widthNarrow": "窄版",
+    "widthStandard": "标准",
+    "widthWide": "宽版",
+    "resetSettings": "恢复默认设置",
+    "resetZoom": "重置缩放为 100%",
+    "zoomIn": "放大",
+    "zoomOut": "缩小",
+    "zoomPresets": "选择缩放比例",
+    "fitWidth": "适合宽度",
+    "fullscreen": "全屏阅读",
+    "exitFullscreen": "退出全屏",
+    "loadingPage": "正在加载第 {{page}} 页...",
+    "pageRenderFailed": "第 {{page}} 页渲染失败"
+  },
+  "errors": {
+    "retry": "重试",
+    "stageLabel": "阶段",
+    "diagnosticDetails": "排查详情（用于定位问题）",
+    "diagnosticSummary": "诊断信息",
+    "copyDiagnostics": "复制诊断信息",
+    "copied": "已复制",
+    "diagnosticsCopied": "诊断信息已复制到剪贴板",
+    "diagnosticsCopyFailed": "复制失败，请手动选中复制",
+    "defaultSuggestion": "请检查文件是否完整或尝试重新导入书籍。",
+    "bookNotFound": {
+      "title": "未找到该书籍",
+      "description": "本地书架中不存在对应的书籍记录，可能已被删除。",
+      "suggestion": "请返回书架检查书籍列表，或重新导入该文件。"
+    },
+    "fileMissing": {
+      "title": "书籍文件数据缺失",
+      "description": "书籍记录存在，但文件内容为空或未正确保存。",
+      "suggestion": "请删除该书籍后重新导入本地文件。"
+    },
+    "fileEmpty": {
+      "title": "文件为空（0 字节）",
+      "description": "所选文件不包含任何有效数据，可能下载未完成或文件已损坏。",
+      "suggestion": "请确认原始文件大小正常后重新导入。"
+    },
+    "fileReadError": {
+      "title": "读取文件失败",
+      "description": "浏览器无法读取该文件的数据内容。",
+      "suggestion": "请检查浏览器存储权限或重试；若仍失败请重新导入文件。"
+    },
+    "unsupportedFormat": {
+      "title": "不支持的文件格式",
+      "description": "文件头特征既不是有效的 EPUB（ZIP）也不是有效的 PDF。",
+      "suggestion": "请确认文件为标准的 .epub 或 .pdf 格式，而非改过后缀的其他文件。"
+    },
+    "formatMismatch": {
+      "title": "文件格式与扩展名不匹配",
+      "description": "文件实际内容格式与后缀名或记录信息不一致。",
+      "suggestion": "请确认文件未被损坏或错误重命名。"
+    },
+    "epubInvalidZip": {
+      "title": "EPUB 压缩包损坏或格式无效",
+      "description": "无法解压该 EPUB 文件，文件可能截断、损坏或并非 ZIP 结构。",
+      "suggestion": "请尝试用解压工具检查该文件，或重新获取完整的 EPUB 文件。"
+    },
+    "epubMissingContainer": {
+      "title": "EPUB 缺少 container.xml",
+      "description": "归档中未找到 META-INF/container.xml，且未能发现 .opf 包描述文件。",
+      "suggestion": "该文件可能不是标准 EPUB，建议使用 Calibre 重新转换后再导入。"
+    },
+    "epubInvalidContainer": {
+      "title": "EPUB container.xml 无效",
+      "description": "无法从 META-INF/container.xml 中解析出 OPF 主包路径。",
+      "suggestion": "建议使用 Calibre 修复并重新导出该 EPUB 文件。"
+    },
+    "epubMissingOpf": {
+      "title": "EPUB 缺少 OPF 包文件",
+      "description": "container.xml 指向的 OPF 文件在归档中不存在。",
+      "suggestion": "该 EPUB 内部路径异常，建议使用 Calibre 重新打包后导入。"
+    },
+    "epubInvalidOpf": {
+      "title": "EPUB OPF 清单无效",
+      "description": "OPF 包文件中未包含有效的资源清单（manifest）或阅读顺序（spine）。",
+      "suggestion": "该 EPUB 结构已损坏，建议用电子书工具修复后再试。"
+    },
+    "epubEmptySpine": {
+      "title": "EPUB 阅读目录为空",
+      "description": "未能从 OPF 中解析到章节阅读顺序。",
+      "suggestion": "请检查该 EPUB 是否为完整电子书文件。"
+    },
+    "epubNoReadableChapters": {
+      "title": "未解析出可阅读的章节内容",
+      "description": "EPUB 章节文件缺失或全部无法读取。",
+      "suggestion": "请展开下方排查详情查看缺失的章节路径，并用 Calibre 检查该书。"
+    },
+    "epubDrmEncrypted": {
+      "title": "该 EPUB 受 DRM 加密保护",
+      "description": "检测到书籍正文内容存在 DRM 加密，当前阅读器无法直接解密阅读。",
+      "suggestion": "请使用未加密或已合法移除 DRM 的 EPUB 文件。"
+    },
+    "epubParseError": {
+      "title": "EPUB 解析失败",
+      "description": "解析电子书内容时发生异常。",
+      "suggestion": "请展开下方排查详情查看出错阶段和具体原因，或重试。"
+    },
+    "pdfInvalidHeader": {
+      "title": "无效的 PDF 文件头",
+      "description": "文件开头缺少标准的 %PDF- 标识，可能不是有效的 PDF 文档或文件已损坏。",
+      "suggestion": "请确认该文件可在系统 PDF 查看器中正常打开。"
+    },
+    "pdfCorrupted": {
+      "title": "PDF 文件损坏或无法解析",
+      "description": "PDF.js 无法解析该文档结构，文件可能损坏或包含不兼容特性。",
+      "suggestion": "请尝试使用其他工具重新保存/打印为新 PDF 后再导入。"
+    },
+    "pdfPasswordRequired": {
+      "title": "该 PDF 需要密码",
+      "description": "检测到该 PDF 已加密并设置了打开密码，当前暂不支持输入密码解锁。",
+      "suggestion": "请先移除 PDF 打开密码后再导入阅读。"
+    },
+    "pdfWorkerLoadFailed": {
+      "title": "PDF 解析引擎初始化失败",
+      "description": "无法加载本地 PDF.js Worker 脚本，可能是网络中断或静态资源缓存异常。",
+      "suggestion": "请点击“重试”或刷新页面；若问题持续，请清除浏览器站点缓存。"
+    },
+    "pdfEmptyDocument": {
+      "title": "PDF 文档为空（0 页）",
+      "description": "该 PDF 文件不包含任何可渲染页面。",
+      "suggestion": "请检查原始 PDF 文件是否完整。"
+    },
+    "pdfPageLoadFailed": {
+      "title": "PDF 页面读取失败",
+      "description": "无法读取 PDF 中的页面信息。",
+      "suggestion": "请点击重试，或检查下方诊断详情。"
+    },
+    "pdfRenderFailed": {
+      "title": "PDF 页面渲染失败",
+      "description": "绘制 PDF 页面时发生错误。",
+      "suggestion": "请尝试重新加载页面或缩小缩放比例后重试。"
+    },
+    "unknownError": {
+      "title": "加载书籍时发生未知错误",
+      "description": "发生了未预期的错误，导致书籍无法正常打开。",
+      "suggestion": "请展开下方排查详情复制诊断信息以便定位问题，或点击重试。"
+    }
   },
   "gesture": {
     "title": "手势控制",
@@ -76,7 +245,10 @@
     "off": "关闭"
   },
   "settings": {
-    "title": "设置"
+    "title": "设置",
+    "readerDefaults": "阅读偏好",
+    "pdfDefaultScale": "PDF 默认缩放",
+    "language": "切换语言"
   },
   "cloudStorage": {
     "title": "云存储管理",

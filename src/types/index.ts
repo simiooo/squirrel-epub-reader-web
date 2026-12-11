@@ -31,10 +31,26 @@ export interface Book {
 
 export interface ReadingProgress {
   bookId: string;
+  /** 书籍格式：epub 或 pdf */
+  format?: 'epub' | 'pdf';
+  /** EPUB 当前章节 ID（PDF 中可为 page-{n} 以兼容旧数据与云同步） */
   currentChapter: string;
+  /** EPUB 当前章节索引（用于 ID 变更时兜底恢复） */
+  currentChapterIndex?: number;
+  /** 滚动像素偏移量（EPUB 为章内 scrollTop，PDF 为页内滚动偏移） */
   currentPosition: number;
+  /** EPUB 章内相对滚动比例 0..1（字号或窗口缩放变化后仍可准确恢复） */
+  scrollRatio?: number;
+  /** PDF 当前页码（1-based） */
+  currentPage?: number;
+  /** PDF 当前页内相对偏移比例 0..1 */
+  pageOffsetRatio?: number;
+  /** PDF 每本书独立的缩放比例 */
+  scale?: number;
   lastReadAt: Date;
   totalProgress: number;
+  /** 最后更新时间戳（毫秒） */
+  updatedAt?: number;
 }
 
 export interface Bookmark {
@@ -59,6 +75,8 @@ export interface ParsedEpub {
   cover?: string;
   tableOfContents: Chapter[];
   chapters: ParsedChapter[];
+  /** 解析过程中的非致命诊断警告（用于排查缺失资源或容错回退） */
+  warnings?: string[];
 }
 
 export interface EpubImage {

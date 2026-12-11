@@ -178,6 +178,34 @@
   z-index: 2;
 }
 
+.book-card-format-badge {
+  position: absolute;
+  left: 10px;
+  bottom: 10px;
+  z-index: 2;
+  padding: 2px 7px;
+  border-radius: 6px;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  color: #fff;
+  background: rgba(34, 24, 18, 0.62);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  transition: opacity 0.2s ease;
+}
+
+.book-card:hover .book-card-format-badge,
+.book-card:focus-within .book-card-format-badge {
+  opacity: 0;
+}
+
+.book-card:focus-within .book-card-overlay,
+.book-card:focus-within .book-card-actions {
+  opacity: 1;
+  transform: translateY(0);
+}
+
 /* 简洁模式 - 默认只显示封面 */
 .book-card-compact .book-card-overlay {
   opacity: 0;

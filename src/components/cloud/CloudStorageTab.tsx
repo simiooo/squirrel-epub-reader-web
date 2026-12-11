@@ -1,15 +1,41 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Button, Card, List, Tag, Space, message, Spin, Empty, Tabs, Form, Input, Modal, theme } from 'antd';
-import { PlusOutlined, DeleteOutlined, EditOutlined, CheckCircleOutlined, ExclamationCircleOutlined, CloudSyncOutlined } from '@ant-design/icons';
+import {
+  Button,
+  Card,
+  Tag,
+  Space,
+  message,
+  Spin,
+  Empty,
+  Segmented,
+  Form,
+  Input,
+  Popconfirm,
+  Typography,
+  theme,
+} from 'antd';
+import {
+  PlusOutlined,
+  DeleteOutlined,
+  EditOutlined,
+  CheckCircleOutlined,
+  ExclamationCircleOutlined,
+  CloudSyncOutlined,
+  ArrowLeftOutlined,
+} from '@ant-design/icons';
 import { getAllConnectors, addConnector, updateConnector, deleteConnector } from '../../db';
 import type { ConnectorTypeInfo } from '../../types/cloudStorage';
 import type { StoredConnector } from '../../types';
 import { ConnectorConfigForm } from './ConnectorConfigForm';
 
+const { Text } = Typography;
+
 interface CloudStorageTabProps {
   onSyncComplete?: () => void;
 }
+
+type ViewMode = 'list' | 'select' | 'config';
 
 const PRESET_CONNECTORS: Array<{ type: string; name: string; typeInfo: ConnectorTypeInfo }> = [
   {
@@ -53,7 +79,13 @@ const PRESET_CONNECTORS: Array<{ type: string; name: string; typeInfo: Connector
       description: 'cloudStorage.s3Desc',
       authMethods: ['api_key'],
       requiredSettings: [
-        { key: 'endpoint', label: 'Endpoint URL', type: 'url', required: true, placeholder: 'https://bucket-name.s3.region.backblaze.com or https://s3.region.amazonaws.com' },
+        {
+          key: 'endpoint',
+          label: 'Endpoint URL',
+          type: 'url',
+          required: true,
+          placeholder: 'https://s3.region.amazonaws.com',
+        },
         { key: 'bucket', label: 'Bucket Name', type: 'text', required: true, placeholder: 'my-bucket' },
         { key: 'accessKeyId', label: 'Access Key ID', type: 'text', required: true },
         { key: 'secretAccessKey', label: 'Secret Access Key', type: 'password', required: true },
@@ -61,7 +93,13 @@ const PRESET_CONNECTORS: Array<{ type: string; name: string; typeInfo: Connector
       optionalSettings: [
         { key: 'region', label: 'Region', type: 'text', required: false, placeholder: 'us-east-1' },
         { key: 'rootPath', label: 'Sync Path', type: 'text', required: false, placeholder: '/SquirrelReader' },
-        { key: 'forcePathStyle', label: 'Force Path-Style URL', type: 'boolean', required: false, description: 'Use path-style URL format (e.g., https://s3.amazonaws.com/bucket-name). Enable this if you encounter CORS issues.' },
+        {
+          key: 'forcePathStyle',
+          label: 'Force Path-Style URL',
+          type: 'boolean',
+          required: false,
+          description: 'Use path-style URL format if you encounter CORS issues.',
+        },
       ],
     },
   },
@@ -71,17 +109,17 @@ export const CloudStorageTab: React.FC<CloudStorageTabProps> = ({ onSyncComplete
   const { t } = useTranslation();
   const { token } = theme.useToken();
   const [connectors, setConnectors] = useState<StoredConnector[]>([]);
-  const [isSelectTypeModalVisible, setIsSelectTypeModalVisible] = useState(false);
-  const [isConfigModalVisible, setIsConfigModalVisible] = useState(false);
+  const [viewMode, setViewMode] = useState<ViewMode>('list');
+  const [addMode, setAddMode] = useState<'preset' | 'custom'>('preset');
   const [editingConnector, setEditingConnector] = useState<StoredConnector | null>(null);
   const [selectedConnectorType, setSelectedConnectorType] = useState<string>('');
   const [loading, setLoading] = useState(false);
 
-  useEffect(() => {
-    loadConnectors();
-  }, []);
+  const [customForm] = Form.useForm();
+  const [customValidating, setCustomValidating] = useState(false);
+  const [customErrors, setCustomErrors] = useState<string[]>([]);
 
-  const loadConnectors = async () => {
+  const loadConnectors = useCallback(async () => {
     setLoading(true);
     try {
       const storedConnectors = await getAllConnectors();
@@ -91,104 +129,153 @@ export const CloudStorageTab: React.FC<CloudStorageTabProps> = ({ onSyncComplete
     } finally {
       setLoading(false);
     }
-  };
+  }, []);
 
-  const handleDeleteConnector = useCallback((connector: StoredConnector) => {
-    Modal.confirm({
-      title: t('cloudStorage.deleteConfirmTitle'),
-      content: t('cloudStorage.deleteConfirmContent', { name: connector.name }),
-      okText: t('common.delete'),
-      okType: 'danger',
-      cancelText: t('common.cancel'),
-      onOk: async () => {
-        try {
-          await deleteConnector(connector.id);
-          message.success(t('cloudStorage.connectorDeleted'));
-          await loadConnectors();
-          onSyncComplete?.();
-        } catch (error) {
-          message.error(t('common.error'));
-          console.error('Failed to delete connector:', error);
-        }
-      },
-    });
-  }, [t, onSyncComplete]);
+  useEffect(() => {
+    let cancelled = false;
+    getAllConnectors()
+      .then((storedConnectors) => {
+        if (!cancelled) setConnectors(storedConnectors);
+      })
+      .catch((error) => {
+        if (!cancelled) console.error('Failed to load connectors:', error);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
-  // 点击添加按钮 - 显示选择类型 Modal
-  const handleOpenSelectTypeModal = useCallback(() => {
+  const handleDeleteConnector = useCallback(
+    async (connector: StoredConnector) => {
+      try {
+        await deleteConnector(connector.id);
+        message.success(t('cloudStorage.connectorDeleted'));
+        await loadConnectors();
+        onSyncComplete?.();
+      } catch (error) {
+        message.error(t('common.error'));
+        console.error('Failed to delete connector:', error);
+      }
+    },
+    [t, loadConnectors, onSyncComplete]
+  );
+
+  const handleOpenAdd = useCallback(() => {
     setEditingConnector(null);
     setSelectedConnectorType('');
-    setIsSelectTypeModalVisible(true);
+    setAddMode('preset');
+    setCustomErrors([]);
+    setViewMode('select');
   }, []);
 
-  // 选择预设连接器类型
   const handleSelectPresetConnector = useCallback((type: string) => {
     setSelectedConnectorType(type);
-    setIsSelectTypeModalVisible(false);
-    setIsConfigModalVisible(true);
+    setViewMode('config');
   }, []);
-
-
 
   const handleEditConnector = useCallback((connector: StoredConnector) => {
     setEditingConnector(connector);
     setSelectedConnectorType(connector.type);
-    setIsConfigModalVisible(true);
+    setViewMode('config');
   }, []);
 
-  const handleSaveConnector = useCallback(async (connectorData: Omit<StoredConnector, 'id' | 'createdAt'>) => {
+  const handleBackToList = useCallback(() => {
+    setViewMode('list');
+    setEditingConnector(null);
+    setSelectedConnectorType('');
+    setCustomErrors([]);
+  }, []);
+
+  const handleSaveConnector = useCallback(
+    async (connectorData: Omit<StoredConnector, 'id' | 'createdAt'>) => {
+      try {
+        if (editingConnector) {
+          const updated: StoredConnector = {
+            ...editingConnector,
+            ...connectorData,
+            id: editingConnector.id,
+            createdAt: editingConnector.createdAt,
+          };
+          await updateConnector(updated);
+          message.success(t('common.success'));
+        } else {
+          const newConnector: StoredConnector = {
+            ...connectorData,
+            id: `${connectorData.type}-${Date.now()}`,
+            createdAt: new Date().toISOString(),
+          };
+          await addConnector(newConnector);
+          message.success(t('cloudStorage.connectorAdded'));
+        }
+
+        handleBackToList();
+        await loadConnectors();
+        onSyncComplete?.();
+      } catch (error) {
+        message.error(t('common.error'));
+        console.error('Failed to save connector:', error);
+      }
+    },
+    [editingConnector, t, handleBackToList, loadConnectors, onSyncComplete]
+  );
+
+  const handleSubmitCustomConnector = async () => {
     try {
-      if (editingConnector) {
-        const updated: StoredConnector = {
-          ...editingConnector,
-          ...connectorData,
-          id: editingConnector.id,
-          createdAt: editingConnector.createdAt,
-        };
-        await updateConnector(updated);
-        setConnectors(prev => prev.map(c => c.id === editingConnector.id ? updated : c));
-        message.success(t('common.success'));
-      } else {
-        const newConnector: StoredConnector = {
-          ...connectorData,
-          id: `${connectorData.type}-${Date.now()}`,
-          createdAt: new Date().toISOString(),
-        };
-        await addConnector(newConnector);
-        setConnectors(prev => [...prev, newConnector]);
-        message.success(t('cloudStorage.connectorAdded'));
+      const values = await customForm.validateFields();
+      setCustomValidating(true);
+      setCustomErrors([]);
+
+      const code: string = values.code;
+      const errors: string[] = [];
+      if (!code.includes('class')) {
+        errors.push(t('cloudStorage.validation.noClass'));
+      }
+      const dangerousPatterns = [
+        { pattern: /\beval\s*\(/, desc: 'eval()' },
+        { pattern: /\bdocument\b/, desc: 'document' },
+        { pattern: /\bwindow\b/, desc: 'window' },
+      ];
+      for (const { pattern, desc } of dangerousPatterns) {
+        if (pattern.test(code)) {
+          errors.push(t('cloudStorage.validation.dangerousPattern', { pattern: desc }));
+        }
       }
 
-      setIsConfigModalVisible(false);
-      setEditingConnector(null);
-      setSelectedConnectorType('');
-      await loadConnectors();
+      if (errors.length > 0) {
+        setCustomErrors(errors);
+        return;
+      }
+
+      await handleSaveConnector({
+        name: values.name,
+        type: 'custom',
+        settings: { code },
+        authStatus: 'unauthenticated',
+      });
+      customForm.resetFields();
     } catch (error) {
-      message.error(t('common.error'));
-      console.error('Failed to save connector:', error);
+      console.error('Custom connector form failed:', error);
+    } finally {
+      setCustomValidating(false);
     }
-  }, [editingConnector, t]);
-
-  const handleCancelConfig = useCallback(() => {
-    setIsConfigModalVisible(false);
-    setEditingConnector(null);
-    setSelectedConnectorType('');
-  }, []);
-
-  const handleCancelSelectType = useCallback(() => {
-    setIsSelectTypeModalVisible(false);
-    setEditingConnector(null);
-    setSelectedConnectorType('');
-  }, []);
+  };
 
   const getAuthStatusTag = (status: string | undefined) => {
     switch (status) {
       case 'authenticated':
-        return <Tag color="success" icon={<CheckCircleOutlined />}>{t('cloudStorage.authenticated')}</Tag>;
+        return (
+          <Tag color="success" icon={<CheckCircleOutlined />}>
+            {t('cloudStorage.authenticated')}
+          </Tag>
+        );
       case 'authenticating':
         return <Tag color="processing">{t('cloudStorage.authenticating')}</Tag>;
       case 'expired':
-        return <Tag color="warning" icon={<ExclamationCircleOutlined />}>{t('cloudStorage.expired')}</Tag>;
+        return (
+          <Tag color="warning" icon={<ExclamationCircleOutlined />}>
+            {t('cloudStorage.expired')}
+          </Tag>
+        );
       case 'error':
         return <Tag color="error">{t('cloudStorage.error')}</Tag>;
       default:
@@ -197,244 +284,200 @@ export const CloudStorageTab: React.FC<CloudStorageTabProps> = ({ onSyncComplete
   };
 
   const getConnectorTypeInfo = (type: string): ConnectorTypeInfo | undefined => {
-    return PRESET_CONNECTORS.find(p => p.type === type)?.typeInfo;
+    return PRESET_CONNECTORS.find((p) => p.type === type)?.typeInfo;
   };
 
-  const renderConnectorItem = (connector: StoredConnector) => {
-    const typeInfo = getConnectorTypeInfo(connector.type);
-
+  // Inline Step 2: Select preset or write custom connector (zero nested modals)
+  if (viewMode === 'select') {
     return (
-      <List.Item
-        actions={[
-          <Button
-            key="edit"
-            type="text"
-            icon={<EditOutlined />}
-            onClick={() => handleEditConnector(connector)}
-          >
-            {t('cloudStorage.edit')}
-          </Button>,
-          <Button
-            key="delete"
-            type="text"
-            danger
-            icon={<DeleteOutlined />}
-            onClick={() => handleDeleteConnector(connector)}
-          >
-            {t('common.delete')}
-          </Button>,
-        ]}
-      >
-        <List.Item.Meta
-          avatar={<CloudSyncOutlined style={{ fontSize: 32, color: token.colorPrimary }} />}
-          title={
-            <Space>
-              <span>{connector.name}</span>
-              {getAuthStatusTag(connector.authStatus)}
-            </Space>
-          }
-          description={
-            <Space direction="vertical" size={0}>
-              <span>{typeInfo?.displayName || connector.type}</span>
-              {connector.lastSyncAt && (
-                <span style={{ fontSize: 12, color: token.colorTextTertiary }}>
-                  {t('cloudStorage.lastSync')}: {new Date(connector.lastSyncAt).toLocaleString()}
-                </span>
-              )}
-            </Space>
-          }
-        />
-      </List.Item>
-    );
-  };
-
-  // 自定义连接器表单
-  const CustomConnectorFormContent: React.FC = () => {
-    const [form] = Form.useForm();
-    const [isValidating, setIsValidating] = useState(false);
-    const [validationErrors, setValidationErrors] = useState<string[]>([]);
-
-    const validateCode = (code: string) => {
-      const errors: string[] = [];
-
-      if (!code.includes('class')) {
-        errors.push(t('cloudStorage.validation.noClass'));
-      }
-
-      const dangerousPatterns = [
-        { pattern: /\beval\s*\(/, desc: 'eval()' },
-        { pattern: /\bdocument\b/, desc: 'document' },
-        { pattern: /\bwindow\b/, desc: 'window' },
-      ];
-
-      for (const { pattern, desc } of dangerousPatterns) {
-        if (pattern.test(code)) {
-          errors.push(t('cloudStorage.validation.dangerousPattern', { pattern: desc }));
-        }
-      }
-
-      return errors;
-    };
-
-    const handleSubmit = async () => {
-      try {
-        const values = await form.validateFields();
-        setIsValidating(true);
-        setValidationErrors([]);
-
-        const errors = validateCode(values.code);
-        if (errors.length > 0) {
-          setValidationErrors(errors);
-          setIsValidating(false);
-          return;
-        }
-
-        await handleSaveConnector({
-          name: values.name,
-          type: 'custom',
-          settings: { code: values.code },
-          authStatus: 'unauthenticated',
-        });
-
-        form.resetFields();
-      } catch (error) {
-        console.error('Form validation failed:', error);
-      } finally {
-        setIsValidating(false);
-      }
-    };
-
-    return (
-      <Form form={form} layout="vertical">
-        <Form.Item
-          name="name"
-          label={t('cloudStorage.connectorName')}
-          rules={[{ required: true, message: t('cloudStorage.validation.nameRequired') }]}
-        >
-          <Input placeholder={t('cloudStorage.namePlaceholder')} />
-        </Form.Item>
-
-        <Form.Item
-          name="code"
-          label={t('cloudStorage.connectorCode')}
-          rules={[{ required: true, message: t('cloudStorage.validation.codeRequired') }]}
-        >
-          <Input.TextArea
-            placeholder={t('cloudStorage.codePlaceholder')}
-            rows={10}
-            style={{ fontFamily: 'monospace', fontSize: 12 }}
-          />
-        </Form.Item>
-
-        {validationErrors.length > 0 && (
-          <div style={{ color: token.colorError, marginBottom: 16 }}>
-            <strong>{t('cloudStorage.validationErrors')}:</strong>
-            <ul>
-              {validationErrors.map((error, index) => (
-                <li key={index}>{error}</li>
-              ))}
-            </ul>
-          </div>
-        )}
-
-        <Form.Item>
-          <Button
-            type="primary"
-            onClick={handleSubmit}
-            loading={isValidating}
-          >
-            {t('cloudStorage.addConnector')}
+      <Space direction="vertical" size={16} style={{ width: '100%' }}>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+          <Button type="text" icon={<ArrowLeftOutlined />} onClick={handleBackToList} style={{ paddingLeft: 0 }}>
+            {t('common.back')}
           </Button>
-        </Form.Item>
-      </Form>
-    );
-  };
+          <Segmented
+            size="small"
+            value={addMode}
+            onChange={(val) => setAddMode(val as 'preset' | 'custom')}
+            options={[
+              { label: t('cloudStorage.presetConnectors'), value: 'preset' },
+              { label: t('cloudStorage.customConnector'), value: 'custom' },
+            ]}
+          />
+        </div>
 
-  return (
-    <>
-      <Spin spinning={loading} style={{ marginTop: 16 }}>
-        {connectors.length > 0 ? (
-          <>
-            <div style={{ marginBottom: 16, display: 'flex', justifyContent: 'flex-end' }}>
-              <Button
-                type="primary"
-                icon={<PlusOutlined />}
-                onClick={handleOpenSelectTypeModal}
+        {addMode === 'preset' ? (
+          <Space direction="vertical" size={12} style={{ width: '100%' }}>
+            {PRESET_CONNECTORS.map((item) => (
+              <Card
+                key={item.type}
+                hoverable
+                size="small"
+                onClick={() => handleSelectPresetConnector(item.type)}
+                style={{ borderRadius: token.borderRadiusLG }}
               >
-                {t('cloudStorage.addConnector')}
-              </Button>
-            </div>
-            <List
-              dataSource={connectors}
-              renderItem={renderConnectorItem}
-              bordered
-            />
-          </>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+                  <CloudSyncOutlined style={{ fontSize: 24, color: token.colorPrimary }} />
+                  <div>
+                    <Text strong style={{ display: 'block' }}>
+                      {item.name}
+                    </Text>
+                    <Text type="secondary" style={{ fontSize: token.fontSizeSM }}>
+                      {t(item.typeInfo.description)}
+                    </Text>
+                  </div>
+                </div>
+              </Card>
+            ))}
+          </Space>
         ) : (
-          <Empty
-            description={t('cloudStorage.noConnectors')}
-            image={Empty.PRESENTED_IMAGE_SIMPLE}
-          >
-            <Button type="primary" icon={<PlusOutlined />} onClick={handleOpenSelectTypeModal}>
+          <Form form={customForm} layout="vertical">
+            <Form.Item
+              name="name"
+              label={t('cloudStorage.connectorName')}
+              rules={[{ required: true, message: t('cloudStorage.validation.nameRequired') }]}
+            >
+              <Input placeholder={t('cloudStorage.namePlaceholder')} />
+            </Form.Item>
+
+            <Form.Item
+              name="code"
+              label={t('cloudStorage.connectorCode')}
+              rules={[{ required: true, message: t('cloudStorage.validation.codeRequired') }]}
+            >
+              <Input.TextArea
+                placeholder={t('cloudStorage.codePlaceholder')}
+                rows={8}
+                style={{ fontFamily: token.fontFamilyCode, fontSize: 12 }}
+              />
+            </Form.Item>
+
+            {customErrors.length > 0 && (
+              <div style={{ color: token.colorError, marginBottom: 12 }}>
+                <strong>{t('cloudStorage.validationErrors')}:</strong>
+                <ul style={{ margin: '4px 0 0 18px', padding: 0 }}>
+                  {customErrors.map((err, index) => (
+                    <li key={index}>{err}</li>
+                  ))}
+                </ul>
+              </div>
+            )}
+
+            <Button type="primary" onClick={handleSubmitCustomConnector} loading={customValidating} block>
               {t('cloudStorage.addConnector')}
             </Button>
-          </Empty>
+          </Form>
         )}
-      </Spin>
+      </Space>
+    );
+  }
 
-      {/* 第一步：选择连接器类型 Modal */}
-      <Modal
-        title={t('cloudStorage.addConnector')}
-        open={isSelectTypeModalVisible}
-        onCancel={handleCancelSelectType}
-        footer={null}
-        width={700}
-        destroyOnClose
-      >
-        <Tabs
-          items={[
-            {
-              key: 'preset',
-              label: t('cloudStorage.presetConnectors'),
-              children: (
-                <List
-                  grid={{ gutter: 16, column: 2 }}
-                  dataSource={PRESET_CONNECTORS}
-                  renderItem={(item) => (
-                    <List.Item>
-                      <Card
-                        hoverable
-                        onClick={() => handleSelectPresetConnector(item.type)}
-                        title={item.name}
-                      >
-                        {t(item.typeInfo.description)}
-                      </Card>
-                    </List.Item>
-                  )}
-                />
-              ),
-            },
-            {
-              key: 'custom',
-              label: t('cloudStorage.customConnector'),
-              children: (
-                <CustomConnectorFormContent />
-              ),
-            },
-          ]}
+  // Inline Step 3: Configure selected/editing connector right inside Drawer
+  if (viewMode === 'config') {
+    const typeInfo = getConnectorTypeInfo(selectedConnectorType);
+    return (
+      <Space direction="vertical" size={14} style={{ width: '100%' }}>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+          <Button
+            type="text"
+            icon={<ArrowLeftOutlined />}
+            onClick={() => (editingConnector ? handleBackToList() : setViewMode('select'))}
+            style={{ paddingLeft: 0 }}
+          >
+            {t('common.back')}
+          </Button>
+          <Text strong>
+            {editingConnector
+              ? t('cloudStorage.edit')
+              : t('cloudStorage.config.title', { name: typeInfo?.displayName || selectedConnectorType })}
+          </Text>
+        </div>
+
+        <ConnectorConfigForm
+          key={editingConnector?.id ?? selectedConnectorType}
+          visible
+          inline
+          connectorType={selectedConnectorType}
+          connectorTypeInfo={typeInfo}
+          editingConnector={editingConnector}
+          onSubmit={handleSaveConnector}
+          onCancel={handleBackToList}
         />
-      </Modal>
+      </Space>
+    );
+  }
 
-      {/* 第二步：配置表单 Modal */}
-      <ConnectorConfigForm
-        visible={isConfigModalVisible}
-        connectorType={selectedConnectorType}
-        connectorTypeInfo={getConnectorTypeInfo(selectedConnectorType)}
-        editingConnector={editingConnector}
-        onSubmit={handleSaveConnector}
-        onCancel={handleCancelConfig}
-      />
-    </>
+  // Default View: Connector List
+  return (
+    <Spin spinning={loading}>
+      {connectors.length > 0 ? (
+        <Space direction="vertical" size={12} style={{ width: '100%' }}>
+          <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+            <Button type="primary" icon={<PlusOutlined />} onClick={handleOpenAdd}>
+              {t('cloudStorage.addConnector')}
+            </Button>
+          </div>
+          {connectors.map((connector) => {
+            const typeInfo = getConnectorTypeInfo(connector.type);
+            return (
+              <Card key={connector.id} size="small" style={{ borderRadius: token.borderRadiusLG }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12 }}>
+                  <Space size={12} align="start">
+                    <CloudSyncOutlined style={{ fontSize: 26, color: token.colorPrimary, marginTop: 2 }} />
+                    <div>
+                      <Space size={8} wrap>
+                        <Text strong>{connector.name}</Text>
+                        {getAuthStatusTag(connector.authStatus)}
+                      </Space>
+                      <div style={{ fontSize: token.fontSizeSM, color: token.colorTextSecondary }}>
+                        {typeInfo?.displayName || connector.type}
+                      </div>
+                      {connector.lastSyncAt && (
+                        <div style={{ fontSize: 12, color: token.colorTextTertiary }}>
+                          {t('cloudStorage.lastSync')}: {new Date(connector.lastSyncAt).toLocaleString()}
+                        </div>
+                      )}
+                    </div>
+                  </Space>
+
+                  <Space size={4}>
+                    <Button
+                      type="text"
+                      size="small"
+                      icon={<EditOutlined />}
+                      onClick={() => handleEditConnector(connector)}
+                      aria-label={t('cloudStorage.edit')}
+                    />
+                    <Popconfirm
+                      title={t('cloudStorage.deleteConfirmTitle')}
+                      description={t('cloudStorage.deleteConfirmContent', { name: connector.name })}
+                      onConfirm={() => void handleDeleteConnector(connector)}
+                      okText={t('common.delete')}
+                      cancelText={t('common.cancel')}
+                      okButtonProps={{ danger: true }}
+                    >
+                      <Button
+                        type="text"
+                        size="small"
+                        danger
+                        icon={<DeleteOutlined />}
+                        aria-label={t('common.delete')}
+                      />
+                    </Popconfirm>
+                  </Space>
+                </div>
+              </Card>
+            );
+          })}
+        </Space>
+      ) : (
+        <Empty description={t('cloudStorage.noConnectors')} image={Empty.PRESENTED_IMAGE_SIMPLE}>
+          <Button type="primary" icon={<PlusOutlined />} onClick={handleOpenAdd}>
+            {t('cloudStorage.addConnector')}
+          </Button>
+        </Empty>
+      )}
+    </Spin>
   );
 };
 

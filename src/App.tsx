@@ -12,6 +12,7 @@ import { routes } from './routes';
 import './App.css';
 import './i18n';
 import './styles/book-card.css';
+import './styles/floating-ui.css';
 
 const router = createBrowserRouter(routes);
 
