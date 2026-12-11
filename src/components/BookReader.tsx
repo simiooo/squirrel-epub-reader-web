@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
+import React, { useState, useEffect, useLayoutEffect, useRef, useCallback, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   ConfigProvider,
@@ -480,14 +480,16 @@ const BookReaderInner: React.FC<BookReaderProps> = ({ book, onClose }) => {
     };
   }, [loading, currentChapter]);
 
-  // Preserve reading position ratio when typography/layout settings change
+  // Preserve reading position ratio when typography/layout settings or viewport dimensions change
   const prevTypographyRef = useRef({
     fontSize: readerSettings.epubFontSize,
     lineHeight: readerSettings.epubLineHeight,
     contentWidth: readerSettings.epubContentWidth,
   });
+  const isLayoutRelocatingRef = useRef(false);
+  const lastViewportSizeRef = useRef<{ width: number; height: number }>({ width: 0, height: 0 });
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const prev = prevTypographyRef.current;
     const changed =
       prev.fontSize !== readerSettings.epubFontSize ||
@@ -503,23 +505,71 @@ const BookReaderInner: React.FC<BookReaderProps> = ({ book, onClose }) => {
     };
 
     if (!isRestoredRef.current) return;
+    const container = scrollContainerRef.current;
+    if (!container) return;
+
     const savedRatio = chapterScrollRatioRef.current;
-
-    const rafId = requestAnimationFrame(() => {
-      const container = scrollContainerRef.current;
-      if (!container) return;
-      const maxScroll = Math.max(0, container.scrollHeight - container.clientHeight);
-      if (maxScroll > 0 && savedRatio > 0) {
-        container.scrollTop = Math.round(savedRatio * maxScroll);
-      }
-    });
-
-    return () => cancelAnimationFrame(rafId);
+    const maxScroll = Math.max(0, container.scrollHeight - container.clientHeight);
+    if (maxScroll > 0 && savedRatio > 0) {
+      isLayoutRelocatingRef.current = true;
+      container.scrollTop = Math.round(savedRatio * maxScroll);
+      const rafId = requestAnimationFrame(() => {
+        isLayoutRelocatingRef.current = false;
+      });
+      return () => {
+        cancelAnimationFrame(rafId);
+        isLayoutRelocatingRef.current = false;
+      };
+    }
   }, [
     readerSettings.epubFontSize,
     readerSettings.epubLineHeight,
     readerSettings.epubContentWidth,
   ]);
+
+  // Keep chapter reading position aligned on browser zoom or window resize
+  useEffect(() => {
+    const container = scrollContainerRef.current;
+    if (!container || typeof ResizeObserver === 'undefined') return;
+
+    lastViewportSizeRef.current = {
+      width: container.clientWidth,
+      height: container.clientHeight,
+    };
+
+    let rafId: number | null = null;
+    const observer = new ResizeObserver(() => {
+      if (!isRestoredRef.current) return;
+      const nextW = container.clientWidth;
+      const nextH = container.clientHeight;
+      if (nextW <= 0 || nextH <= 0) return;
+
+      const prev = lastViewportSizeRef.current;
+      if (Math.abs(nextW - prev.width) < 1 && Math.abs(nextH - prev.height) < 1) {
+        return;
+      }
+      lastViewportSizeRef.current = { width: nextW, height: nextH };
+
+      const savedRatio = chapterScrollRatioRef.current;
+      const maxScroll = Math.max(0, container.scrollHeight - nextH);
+      if (maxScroll > 0 && savedRatio > 0) {
+        isLayoutRelocatingRef.current = true;
+        container.scrollTop = Math.round(savedRatio * maxScroll);
+        if (rafId !== null) cancelAnimationFrame(rafId);
+        rafId = requestAnimationFrame(() => {
+          rafId = null;
+          isLayoutRelocatingRef.current = false;
+        });
+      }
+    });
+
+    observer.observe(container);
+    return () => {
+      observer.disconnect();
+      if (rafId !== null) cancelAnimationFrame(rafId);
+      isLayoutRelocatingRef.current = false;
+    };
+  }, []);
 
   // Scroll listener on full-viewport reading canvas
   useEffect(() => {
@@ -527,6 +577,8 @@ const BookReaderInner: React.FC<BookReaderProps> = ({ book, onClose }) => {
     if (!container) return;
 
     const handleScroll = () => {
+      if (isLayoutRelocatingRef.current) return;
+
       const scrollTop = container.scrollTop;
       const maxScroll = Math.max(0, container.scrollHeight - container.clientHeight);
       const ratio = maxScroll > 0 ? Math.min(1, Math.max(0, scrollTop / maxScroll)) : 0;

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
+import React, { useState, useEffect, useLayoutEffect, useRef, useCallback, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   Button,
@@ -34,10 +34,22 @@ import {
   SelectOutlined,
   BorderHorizontalOutlined,
 } from '@ant-design/icons';
-import { VList, type VListHandle } from 'virtua';
 import { createPdfParser, type PdfParser } from '../utils/pdfParser';
 import { PdfPageCacheManager } from '../utils/pdfPageCache';
 import { PdfRenderCoordinator } from '../utils/pdfRenderCoordinator';
+import {
+  buildPdfPageLayout,
+  captureZoomAnchor,
+  computeReadingPosition,
+  computeScrollTopForReadingAnchor,
+  computeScrollTopForZoomAnchor,
+  computeVisiblePageRange,
+  EMPTY_PDF_LAYOUT,
+  type PdfPageLayout,
+  type PdfPageMetrics,
+  type PdfPositionAnchor,
+  type PdfZoomAnchor,
+} from '../utils/pdfViewportLayout';
 import { PdfPage, type PdfPageRenderMode } from './PdfPage';
 import { FloatingWidget, FloatingDragGrip } from './FloatingWidget';
 import { ReaderErrorDisplay } from './ReaderErrorDisplay';
@@ -69,22 +81,14 @@ interface PdfReaderProps {
   onClose: () => void;
 }
 
-interface PageInfo {
-  pageNumber: number;
-  viewport: PdfViewport;
-}
+type PageInfo = PdfPageMetrics;
 
-interface PdfPositionAnchor {
-  page: number;
-  pageOffsetRatio: number;
-}
-
-const PAGE_GAP = 16;
-const LIST_TOP_PADDING = 28;
 /** Render only visible viewport pages plus this many pages above and below */
 const RENDER_OFFSET_PAGES = 2;
 /** Hysteresis band: keep already-rendered pages alive until beyond this offset to avoid boundary thrashing */
 const KEEP_OFFSET_PAGES = 3;
+/** Mount one extra shell page beyond the hysteresis band to keep fling scrolling seamless */
+const MOUNT_OFFSET_PAGES = KEEP_OFFSET_PAGES + 1;
 /** Keep decoded raw bitmaps in LRU cache within this page margin around viewport */
 const CACHE_KEEP_OFFSET_PAGES = 5;
 /** Debounce delay before rasterizing crisp PDF.js bitmaps after rapid zoom ticks */
@@ -95,63 +99,6 @@ const ZOOM_PERSIST_DEBOUNCE_MS = 300;
 const SCROLL_SETTLE_MS = 110;
 const ZOOM_PRESETS = [0.75, 1.0, 1.25, 1.5, 2.0];
 const THEME_LIST: EpubThemeId[] = ['paper', 'light', 'sage', 'dark'];
-
-function computeScrollOffsetForAnchor(
-  pageInfos: PageInfo[],
-  anchor: PdfPositionAnchor,
-  scale: number
-): number {
-  if (pageInfos.length === 0) return 0;
-
-  const targetIndex = Math.max(0, Math.min(anchor.page - 1, pageInfos.length - 1));
-  let offset = LIST_TOP_PADDING;
-
-  for (let i = 0; i < targetIndex; i++) {
-    offset += pageInfos[i].viewport.height * scale + PAGE_GAP;
-  }
-
-  const targetPageHeight = pageInfos[targetIndex].viewport.height * scale;
-  offset += Math.min(1, Math.max(0, anchor.pageOffsetRatio)) * targetPageHeight;
-
-  return Math.max(0, offset);
-}
-
-function computeAnchorFromScrollOffset(
-  pageInfos: PageInfo[],
-  scrollOffset: number,
-  scale: number
-): PdfPositionAnchor & { intraPagePx: number } {
-  if (pageInfos.length === 0) {
-    return { page: 1, pageOffsetRatio: 0, intraPagePx: 0 };
-  }
-
-  const effectiveOffset = Math.max(0, scrollOffset - LIST_TOP_PADDING);
-  let accumulated = 0;
-
-  for (let i = 0; i < pageInfos.length; i++) {
-    const pageContentHeight = pageInfos[i].viewport.height * scale;
-    const itemTotalHeight = pageContentHeight + PAGE_GAP;
-
-    if (effectiveOffset < accumulated + itemTotalHeight || i === pageInfos.length - 1) {
-      const intraPagePx = Math.max(0, effectiveOffset - accumulated);
-      const ratio =
-        pageContentHeight > 0 ? Math.min(1, Math.max(0, intraPagePx / pageContentHeight)) : 0;
-      return {
-        page: pageInfos[i].pageNumber,
-        pageOffsetRatio: ratio,
-        intraPagePx,
-      };
-    }
-
-    accumulated += itemTotalHeight;
-  }
-
-  return {
-    page: pageInfos[pageInfos.length - 1].pageNumber,
-    pageOffsetRatio: 0,
-    intraPagePx: 0,
-  };
-}
 
 function filterPdfOutline(items: PdfOutlineItem[], query: string): PdfOutlineItem[] {
   const lower = query.toLowerCase();
@@ -213,7 +160,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({ book, onClose }) => {
   const [isPanning, setIsPanning] = useState(false);
   const [panXDisplay, setPanXDisplay] = useState(0);
 
-  const vlistRef = useRef<VListHandle>(null);
+  const scrollContainerRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
   const viewportRef = useRef<HTMLDivElement>(null);
 
@@ -221,11 +168,17 @@ export const PdfReader: React.FC<PdfReaderProps> = ({ book, onClose }) => {
   const pdfDataRef = useRef<ParsedPdf | null>(null);
   const scaleRef = useRef(scale);
   const defaultScaleRef = useRef(readerSettings.pdfDefaultScale);
+  const committedLayoutRef = useRef<PdfPageLayout>(EMPTY_PDF_LAYOUT);
+  const lastViewportSizeRef = useRef<{ width: number; height: number }>({ width: 0, height: 0 });
   const positionRef = useRef<PdfPositionAnchor>({ page: 1, pageOffsetRatio: 0 });
   const isRestoredRef = useRef(false);
   const isProgrammaticScrollRef = useRef(false);
+  const expectedScrollTopRef = useRef<number | null>(null);
+  const programmaticUnlockRaf1Ref = useRef<number | null>(null);
+  const programmaticUnlockRaf2Ref = useRef<number | null>(null);
   const pendingInitialRestoreRef = useRef<PdfPositionAnchor | null>(null);
-  const pendingZoomAnchorRef = useRef<PdfPositionAnchor | null>(null);
+  const pendingZoomAnchorRef = useRef<PdfZoomAnchor | null>(null);
+  const zoomSessionAnchorRef = useRef<PdfZoomAnchor | null>(null);
   const persisterRef = useRef(createProgressPersister(saveProgress, 350));
 
   const coordinatorRef = useRef<PdfRenderCoordinator | null>(null);
@@ -237,7 +190,8 @@ export const PdfReader: React.FC<PdfReaderProps> = ({ book, onClose }) => {
   const wheelPanRafRef = useRef<number | null>(null);
   const wheelPanDeltaRef = useRef(0);
   const wheelPanSyncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const resizeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const layout = useMemo(() => buildPdfPageLayout(pageInfos, scale), [pageInfos, scale]);
 
   const panXRef = useRef(0);
   const panDragRef = useRef<{
@@ -293,21 +247,43 @@ export const PdfReader: React.FC<PdfReaderProps> = ({ book, onClose }) => {
     applyPanX(0, { syncState: true });
   }, [applyPanX]);
 
-  // Keep horizontal pan within viewport bounds on debounced resize & clean up all timers on unmount
+  const cancelProgrammaticUnlock = useCallback(() => {
+    if (programmaticUnlockRaf1Ref.current !== null) {
+      cancelAnimationFrame(programmaticUnlockRaf1Ref.current);
+      programmaticUnlockRaf1Ref.current = null;
+    }
+    if (programmaticUnlockRaf2Ref.current !== null) {
+      cancelAnimationFrame(programmaticUnlockRaf2Ref.current);
+      programmaticUnlockRaf2Ref.current = null;
+    }
+  }, []);
+
+  const applyProgrammaticScroll = useCallback(
+    (scrollEl: HTMLDivElement, targetScrollTop: number): number => {
+      cancelProgrammaticUnlock();
+      isProgrammaticScrollRef.current = true;
+      scrollEl.scrollTop = targetScrollTop;
+      const applied = scrollEl.scrollTop;
+      expectedScrollTopRef.current = applied;
+
+      programmaticUnlockRaf1Ref.current = requestAnimationFrame(() => {
+        programmaticUnlockRaf1Ref.current = null;
+        programmaticUnlockRaf2Ref.current = requestAnimationFrame(() => {
+          programmaticUnlockRaf2Ref.current = null;
+          isProgrammaticScrollRef.current = false;
+          expectedScrollTopRef.current = null;
+        });
+      });
+
+      return applied;
+    },
+    [cancelProgrammaticUnlock]
+  );
+
+  // Clean up all timers, animation frames, and pointer listeners on unmount
   useEffect(() => {
-    const handleResize = () => {
-      if (resizeTimerRef.current) clearTimeout(resizeTimerRef.current);
-      resizeTimerRef.current = setTimeout(() => {
-        resizeTimerRef.current = null;
-        if (panXRef.current !== 0) {
-          applyPanX(panXRef.current, { syncState: true });
-        }
-      }, 120);
-    };
-    window.addEventListener('resize', handleResize);
     return () => {
-      window.removeEventListener('resize', handleResize);
-      if (resizeTimerRef.current) clearTimeout(resizeTimerRef.current);
+      cancelProgrammaticUnlock();
       if (scrollSettleTimerRef.current) clearTimeout(scrollSettleTimerRef.current);
       if (zoomRenderTimerRef.current) clearTimeout(zoomRenderTimerRef.current);
       if (zoomPersistTimerRef.current) clearTimeout(zoomPersistTimerRef.current);
@@ -319,7 +295,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({ book, onClose }) => {
         panCleanupRef.current = null;
       }
     };
-  }, [applyPanX]);
+  }, [cancelProgrammaticUnlock]);
 
   const handleViewportPointerDown = useCallback(
     (e: React.PointerEvent<HTMLDivElement>) => {
@@ -342,10 +318,10 @@ export const PdfReader: React.FC<PdfReaderProps> = ({ book, onClose }) => {
         return;
       }
 
-      const vlistEl = viewportRef.current?.firstElementChild;
-      if (vlistEl instanceof HTMLElement) {
-        const rect = vlistEl.getBoundingClientRect();
-        if (e.clientX >= rect.left + vlistEl.clientWidth) {
+      const scrollEl = scrollContainerRef.current;
+      if (scrollEl) {
+        const rect = scrollEl.getBoundingClientRect();
+        if (e.clientX >= rect.left + scrollEl.clientWidth) {
           return;
         }
       }
@@ -367,7 +343,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({ book, onClose }) => {
         latestClientX: e.clientX,
         latestClientY: e.clientY,
         originPanX: panXRef.current,
-        originScrollOffset: vlistRef.current?.scrollOffset ?? 0,
+        originScrollOffset: scrollContainerRef.current?.scrollTop ?? 0,
         moved: false,
         rafId: null,
       };
@@ -383,9 +359,9 @@ export const PdfReader: React.FC<PdfReaderProps> = ({ book, onClose }) => {
 
         applyPanX(drag.originPanX + dx);
 
-        if (vlistRef.current) {
+        if (scrollContainerRef.current) {
           const nextScroll = Math.max(0, drag.originScrollOffset - dy);
-          vlistRef.current.scrollTo(nextScroll);
+          scrollContainerRef.current.scrollTop = nextScroll;
         }
       };
 
@@ -401,6 +377,10 @@ export const PdfReader: React.FC<PdfReaderProps> = ({ book, onClose }) => {
           const dy = ev.clientY - drag.startClientY;
           if (Math.hypot(dx, dy) < 3) return;
           drag.moved = true;
+          zoomSessionAnchorRef.current = null;
+          cancelProgrammaticUnlock();
+          isProgrammaticScrollRef.current = false;
+          expectedScrollTopRef.current = null;
           setIsPanning(true);
           window.getSelection()?.removeAllRanges();
         }
@@ -424,8 +404,8 @@ export const PdfReader: React.FC<PdfReaderProps> = ({ book, onClose }) => {
           const dx = ev.clientX - drag.startClientX;
           const dy = ev.clientY - drag.startClientY;
           applyPanX(drag.originPanX + dx);
-          if (vlistRef.current) {
-            vlistRef.current.scrollTo(Math.max(0, drag.originScrollOffset - dy));
+          if (scrollContainerRef.current) {
+            scrollContainerRef.current.scrollTop = Math.max(0, drag.originScrollOffset - dy);
           }
         }
 
@@ -453,7 +433,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({ book, onClose }) => {
         window.removeEventListener('pointercancel', onPointerUp);
       };
     },
-    [interactionMode, applyPanX]
+    [interactionMode, applyPanX, cancelProgrammaticUnlock]
   );
 
   useEffect(() => {
@@ -525,8 +505,11 @@ export const PdfReader: React.FC<PdfReaderProps> = ({ book, onClose }) => {
     const loadPdf = async () => {
       isRestoredRef.current = false;
       isProgrammaticScrollRef.current = true;
+      expectedScrollTopRef.current = null;
+      committedLayoutRef.current = EMPTY_PDF_LAYOUT;
       pendingInitialRestoreRef.current = null;
       pendingZoomAnchorRef.current = null;
+      zoomSessionAnchorRef.current = null;
 
       setLoading(true);
       setLoadError(null);
@@ -674,29 +657,6 @@ export const PdfReader: React.FC<PdfReaderProps> = ({ book, onClose }) => {
     };
   }, [book.id, book.file, retryToken]);
 
-  const computeVisiblePageRange = useCallback((offset: number, infos: PageInfo[], activeScale: number) => {
-    const total = infos.length;
-    if (total === 0) return { start: 1, end: 1 };
-
-    const vlist = vlistRef.current;
-    if (vlist && vlist.viewportSize > 0) {
-      const startIdx = vlist.findItemIndex(Math.max(0, offset));
-      const endIdx = vlist.findItemIndex(Math.max(0, offset + vlist.viewportSize));
-      const start = Math.max(1, Math.min(total, startIdx + 1));
-      const end = Math.max(start, Math.min(total, endIdx + 1));
-      return { start, end };
-    }
-
-    const anchor = computeAnchorFromScrollOffset(infos, offset, activeScale);
-    const viewportH = contentRef.current?.clientHeight ?? window.innerHeight;
-    const avgPageH = Math.max(120, (infos[anchor.page - 1]?.viewport.height ?? 800) * activeScale + PAGE_GAP);
-    const visibleCount = Math.max(1, Math.ceil(viewportH / avgPageH));
-    return {
-      start: anchor.page,
-      end: Math.min(total, anchor.page + visibleCount),
-    };
-  }, []);
-
   const updateVisibleRangeAndPrune = useCallback(
     (range: { start: number; end: number }, pruneNow = false) => {
       setVisibleRange((prev) =>
@@ -720,94 +680,125 @@ export const PdfReader: React.FC<PdfReaderProps> = ({ book, onClose }) => {
     []
   );
 
-  // Perform initial scroll restoration once VList is mounted with pageInfos
-  useEffect(() => {
-    if (loading || pageInfos.length === 0 || !pendingInitialRestoreRef.current) {
+  // Synchronously restore initial reading progress & relocate to exact page/position on zoom or mixed-size page updates
+  useLayoutEffect(() => {
+    committedLayoutRef.current = layout;
+
+    if (loading || layout.pageCount === 0) {
       return;
     }
 
-    const restoreTarget = pendingInitialRestoreRef.current;
-    let raf1 = 0;
-    let raf2 = 0;
-    let unlockTimer: ReturnType<typeof setTimeout> | null = null;
-    let cancelled = false;
+    const scrollEl = scrollContainerRef.current;
+    if (!scrollEl) {
+      return;
+    }
 
-    raf1 = requestAnimationFrame(() => {
-      raf2 = requestAnimationFrame(() => {
-        if (cancelled) return;
-        pendingInitialRestoreRef.current = null;
-
-        let targetOffset = 0;
-        if (vlistRef.current && (restoreTarget.page > 1 || restoreTarget.pageOffsetRatio > 0)) {
-          targetOffset = computeScrollOffsetForAnchor(
-            pageInfosRef.current,
-            restoreTarget,
-            scaleRef.current
-          );
-          vlistRef.current.scrollTo(targetOffset);
-        }
-
-        const initialRange = computeVisiblePageRange(
-          targetOffset,
-          pageInfosRef.current,
-          scaleRef.current
-        );
-        updateVisibleRangeAndPrune(initialRange, false);
-
-        unlockTimer = setTimeout(() => {
-          if (!cancelled) {
-            isProgrammaticScrollRef.current = false;
-            isRestoredRef.current = true;
-          }
-        }, 120);
-      });
-    });
-
-    return () => {
-      cancelled = true;
-      cancelAnimationFrame(raf1);
-      cancelAnimationFrame(raf2);
-      if (unlockTimer) clearTimeout(unlockTimer);
+    const viewportH = scrollEl.clientHeight || window.innerHeight;
+    lastViewportSizeRef.current = {
+      width: scrollEl.clientWidth || window.innerWidth,
+      height: viewportH,
     };
-  }, [loading, pageInfos.length, computeVisiblePageRange, updateVisibleRangeAndPrune]);
 
-  // Maintain exact page + intra-page anchor when scale changes
-  useEffect(() => {
-    const anchor = pendingZoomAnchorRef.current;
-    if (!anchor || loading || pageInfosRef.current.length === 0) {
+    // 1. Initial saved progress restoration right after PDF load commits
+    if (pendingInitialRestoreRef.current) {
+      const restoreTarget = pendingInitialRestoreRef.current;
+      pendingInitialRestoreRef.current = null;
+      pendingZoomAnchorRef.current = null;
+      zoomSessionAnchorRef.current = null;
+
+      const targetOffset = computeScrollTopForReadingAnchor(layout, restoreTarget, viewportH);
+      const appliedOffset = applyProgrammaticScroll(scrollEl, targetOffset);
+
+      const initialRange = computeVisiblePageRange(layout, appliedOffset, viewportH);
+      const restoredPos = computeReadingPosition(layout, appliedOffset, viewportH);
+      positionRef.current = restoredPos;
+      setCurrentPage((prev) => (prev === restoredPos.page ? prev : restoredPos.page));
+      updateVisibleRangeAndPrune(initialRange, false);
+      isRestoredRef.current = true;
       return;
     }
 
-    let raf1 = 0;
-    let unlockTimer: ReturnType<typeof setTimeout> | null = null;
-    let cancelled = false;
-
-    raf1 = requestAnimationFrame(() => {
-      if (cancelled) return;
+    // 2. Relocate to exact current reading page & intra-page focal point after zoom or page-height refinement
+    const zoomAnchor = pendingZoomAnchorRef.current;
+    if (zoomAnchor) {
       pendingZoomAnchorRef.current = null;
 
-      let targetOffset = 0;
-      if (vlistRef.current) {
-        targetOffset = computeScrollOffsetForAnchor(pageInfosRef.current, anchor, scale);
-        vlistRef.current.scrollTo(targetOffset);
-      }
+      const targetOffset = computeScrollTopForZoomAnchor(layout, zoomAnchor, viewportH);
+      const appliedOffset = applyProgrammaticScroll(scrollEl, targetOffset);
 
-      const range = computeVisiblePageRange(targetOffset, pageInfosRef.current, scale);
+      const range = computeVisiblePageRange(layout, appliedOffset, viewportH);
+      const pos = computeReadingPosition(layout, appliedOffset, viewportH);
+      positionRef.current = pos;
+      setCurrentPage((prev) => (prev === pos.page ? prev : pos.page));
       updateVisibleRangeAndPrune(range, false);
 
-      unlockTimer = setTimeout(() => {
-        if (!cancelled) {
-          isProgrammaticScrollRef.current = false;
+      if (isRestoredRef.current) {
+        const snapshot = buildProgressSnapshot(pos.page, pos.pageOffsetRatio, layout.scale);
+        if (snapshot) {
+          persisterRef.current.schedule(snapshot);
         }
-      }, 120);
+      }
+    }
+  }, [
+    layout,
+    loading,
+    applyProgrammaticScroll,
+    buildProgressSnapshot,
+    updateVisibleRangeAndPrune,
+  ]);
+
+  // Keep reading page, intra-page position, visible pages, and horizontal pan aligned on window resize / fullscreen
+  useEffect(() => {
+    if (loading) return;
+    const scrollEl = scrollContainerRef.current;
+    if (!scrollEl || typeof ResizeObserver === 'undefined') return;
+
+    const observer = new ResizeObserver(() => {
+      const currentLayout = committedLayoutRef.current;
+      if (!isRestoredRef.current || currentLayout.pageCount === 0) return;
+
+      const nextW = scrollEl.clientWidth;
+      const nextH = scrollEl.clientHeight;
+      if (nextW <= 0 || nextH <= 0) return;
+
+      const prev = lastViewportSizeRef.current;
+      if (Math.abs(nextW - prev.width) < 1 && Math.abs(nextH - prev.height) < 1) {
+        return;
+      }
+
+      const prevH = prev.height > 0 ? prev.height : nextH;
+      lastViewportSizeRef.current = { width: nextW, height: nextH };
+
+      if (panXRef.current !== 0) {
+        applyPanX(panXRef.current, { syncState: true });
+      }
+
+      let activeOffset = scrollEl.scrollTop;
+      if (Math.abs(nextH - prevH) >= 1 && !pendingZoomAnchorRef.current) {
+        const resizeAnchor = captureZoomAnchor(currentLayout, activeOffset, prevH);
+        const targetViewportY = resizeAnchor.viewportY > 0 ? nextH / 2 : 0;
+        const targetOffset = computeScrollTopForZoomAnchor(
+          currentLayout,
+          resizeAnchor,
+          nextH,
+          targetViewportY
+        );
+        if (Math.abs(targetOffset - activeOffset) >= 1) {
+          activeOffset = applyProgrammaticScroll(scrollEl, targetOffset);
+        }
+        zoomSessionAnchorRef.current = null;
+      }
+
+      const range = computeVisiblePageRange(currentLayout, activeOffset, nextH);
+      const pos = computeReadingPosition(currentLayout, activeOffset, nextH);
+      positionRef.current = pos;
+      setCurrentPage((prevPage) => (prevPage === pos.page ? prevPage : pos.page));
+      updateVisibleRangeAndPrune(range, false);
     });
 
-    return () => {
-      cancelled = true;
-      cancelAnimationFrame(raf1);
-      if (unlockTimer) clearTimeout(unlockTimer);
-    };
-  }, [scale, loading, computeVisiblePageRange, updateVisibleRangeAndPrune]);
+    observer.observe(scrollEl);
+    return () => observer.disconnect();
+  }, [loading, applyPanX, applyProgrammaticScroll, updateVisibleRangeAndPrune]);
 
   // Flush pending progress on tab hide / unload
   useEffect(() => {
@@ -832,75 +823,147 @@ export const PdfReader: React.FC<PdfReaderProps> = ({ book, onClose }) => {
     };
   }, []);
 
-  const handleScroll = useCallback(
-    (offset: number) => {
-      if (!isRestoredRef.current || isProgrammaticScrollRef.current) {
+  const handleScroll = useCallback(() => {
+    const scrollEl = scrollContainerRef.current;
+    if (!scrollEl || !isRestoredRef.current) {
+      return;
+    }
+
+    const offset = scrollEl.scrollTop;
+
+    if (isProgrammaticScrollRef.current) {
+      if (
+        expectedScrollTopRef.current !== null &&
+        Math.abs(offset - expectedScrollTopRef.current) <= 2
+      ) {
         return;
       }
+      cancelProgrammaticUnlock();
+      isProgrammaticScrollRef.current = false;
+      expectedScrollTopRef.current = null;
+    }
 
-      const infos = pageInfosRef.current;
-      if (infos.length === 0) return;
+    // Any genuine user scroll ends the previous zoom anchor session
+    zoomSessionAnchorRef.current = null;
 
-      if (!isScrollingRef.current) {
-        isScrollingRef.current = true;
-        setIsScrolling(true);
-      }
+    const currentLayout = committedLayoutRef.current;
+    if (currentLayout.pageCount === 0) return;
 
-      const range = computeVisiblePageRange(offset, infos, scaleRef.current);
-      updateVisibleRangeAndPrune(range, false);
+    const viewportH = scrollEl.clientHeight || window.innerHeight;
 
-      if (scrollSettleTimerRef.current) {
-        clearTimeout(scrollSettleTimerRef.current);
-      }
-      scrollSettleTimerRef.current = setTimeout(() => {
-        scrollSettleTimerRef.current = null;
-        isScrollingRef.current = false;
-        setIsScrolling(false);
+    if (!isScrollingRef.current) {
+      isScrollingRef.current = true;
+      setIsScrolling(true);
+    }
 
-        const settledOffset = vlistRef.current?.scrollOffset ?? offset;
-        const settledRange = computeVisiblePageRange(
-          settledOffset,
-          pageInfosRef.current,
-          scaleRef.current
-        );
-        updateVisibleRangeAndPrune(settledRange, true);
-      }, SCROLL_SETTLE_MS);
+    const range = computeVisiblePageRange(currentLayout, offset, viewportH);
+    updateVisibleRangeAndPrune(range, false);
 
-      const anchor = computeAnchorFromScrollOffset(infos, offset, scaleRef.current);
-      positionRef.current = {
-        page: anchor.page,
-        pageOffsetRatio: anchor.pageOffsetRatio,
-      };
-      setCurrentPage((prev) => (prev === anchor.page ? prev : anchor.page));
+    if (scrollSettleTimerRef.current) {
+      clearTimeout(scrollSettleTimerRef.current);
+    }
+    scrollSettleTimerRef.current = setTimeout(() => {
+      scrollSettleTimerRef.current = null;
+      isScrollingRef.current = false;
+      setIsScrolling(false);
 
-      const snapshot = buildProgressSnapshot(
-        anchor.page,
-        anchor.pageOffsetRatio,
-        scaleRef.current
-      );
-      if (snapshot) {
-        persisterRef.current.schedule(snapshot);
-      }
-    },
-    [buildProgressSnapshot, computeVisiblePageRange, updateVisibleRangeAndPrune]
-  );
+      const latestEl = scrollContainerRef.current;
+      const latestLayout = committedLayoutRef.current;
+      if (latestLayout.pageCount === 0) return;
+
+      const settledOffset = latestEl?.scrollTop ?? offset;
+      const settledViewportH = latestEl?.clientHeight || window.innerHeight;
+      const settledRange = computeVisiblePageRange(latestLayout, settledOffset, settledViewportH);
+      updateVisibleRangeAndPrune(settledRange, true);
+    }, SCROLL_SETTLE_MS);
+
+    const readingPos = computeReadingPosition(currentLayout, offset, viewportH);
+    positionRef.current = readingPos;
+    setCurrentPage((prev) => (prev === readingPos.page ? prev : readingPos.page));
+
+    const snapshot = buildProgressSnapshot(
+      readingPos.page,
+      readingPos.pageOffsetRatio,
+      currentLayout.scale
+    );
+    if (snapshot) {
+      persisterRef.current.schedule(snapshot);
+    }
+  }, [buildProgressSnapshot, cancelProgrammaticUnlock, updateVisibleRangeAndPrune]);
 
   const applyZoomScale = useCallback(
-    (nextRawScale: number) => {
+    (nextRawScale: number, focal?: { viewportX?: number; viewportY?: number }) => {
       const nextScale = clampPdfScale(nextRawScale, 1.0);
       const prevScale = scaleRef.current;
       if (Math.abs(nextScale - prevScale) < 0.001) return;
 
-      const currentAnchor = { ...positionRef.current };
-      pendingZoomAnchorRef.current = currentAnchor;
-      isProgrammaticScrollRef.current = true;
+      const scrollEl = scrollContainerRef.current;
+      const committedLayout = committedLayoutRef.current;
+      const viewportH = scrollEl?.clientHeight || window.innerHeight;
+      const viewportW = scrollEl?.clientWidth || window.innerWidth;
+
+      // Capture exact current reading page & intra-page focal point from the committed DOM layout.
+      // Reuse the active zoom session anchor during rapid consecutive ticks to prevent drift or
+      // reading an uncommitted scrollTop, unless pointer zoom moved to a different focal Y.
+      let anchor = pendingZoomAnchorRef.current;
+      if (!anchor) {
+        const sessionAnchor = zoomSessionAnchorRef.current;
+        const explicitY = focal?.viewportY;
+        const focalMoved =
+          sessionAnchor !== null &&
+          typeof explicitY === 'number' &&
+          Math.abs(explicitY - sessionAnchor.viewportY) > 8;
+
+        if (sessionAnchor && !focalMoved) {
+          anchor = sessionAnchor;
+        } else if (scrollEl && committedLayout.pageCount > 0) {
+          anchor = captureZoomAnchor(
+            committedLayout,
+            scrollEl.scrollTop,
+            viewportH,
+            explicitY
+          );
+        } else {
+          anchor = {
+            page: positionRef.current.page,
+            pageOffsetRatio: positionRef.current.pageOffsetRatio,
+            extraPx: 0,
+            viewportY: 0,
+          };
+        }
+      }
+
+      zoomSessionAnchorRef.current = anchor;
+      pendingZoomAnchorRef.current = anchor;
       scaleRef.current = nextScale;
 
-      if (panXRef.current !== 0 && prevScale > 0) {
-        applyPanX(panXRef.current * (nextScale / prevScale), {
-          syncState: true,
-          forScale: nextScale,
-        });
+      if (prevScale > 0) {
+        const scaleRatio = nextScale / prevScale;
+        const anchorPageInfo = pageInfosRef.current[Math.max(0, anchor.page - 1)];
+        const nextPageW = (anchorPageInfo?.viewport.width ?? 600) * nextScale;
+
+        if (
+          typeof focal?.viewportX === 'number' &&
+          Number.isFinite(focal.viewportX) &&
+          (nextPageW > viewportW || panXRef.current !== 0)
+        ) {
+          if (nextPageW <= viewportW && nextScale < prevScale) {
+            const scaledPan = panXRef.current * scaleRatio;
+            applyPanX(Math.abs(scaledPan) < 4 ? 0 : scaledPan, {
+              syncState: true,
+              forScale: nextScale,
+            });
+          } else {
+            const dxFromCenter = focal.viewportX - viewportW / 2;
+            const nextPan = dxFromCenter - (dxFromCenter - panXRef.current) * scaleRatio;
+            applyPanX(nextPan, { syncState: true, forScale: nextScale });
+          }
+        } else if (panXRef.current !== 0) {
+          applyPanX(panXRef.current * scaleRatio, {
+            syncState: true,
+            forScale: nextScale,
+          });
+        }
       }
 
       // Immediate visual zoom via GPU-scaled canvas CSS dimensions
@@ -914,6 +977,17 @@ export const PdfReader: React.FC<PdfReaderProps> = ({ book, onClose }) => {
         zoomRenderTimerRef.current = null;
         setRenderScale(nextScale);
         pageCacheRef.current?.pruneOtherScales(nextScale);
+
+        const el = scrollContainerRef.current;
+        const latestLayout = committedLayoutRef.current;
+        if (el && latestLayout.pageCount > 0) {
+          const settledRange = computeVisiblePageRange(
+            latestLayout,
+            el.scrollTop,
+            el.clientHeight || window.innerHeight
+          );
+          updateVisibleRangeAndPrune(settledRange, true);
+        }
       }, ZOOM_RENDER_DEBOUNCE_MS);
 
       // Debounce persisting default zoom scale to settings store / localStorage
@@ -924,19 +998,8 @@ export const PdfReader: React.FC<PdfReaderProps> = ({ book, onClose }) => {
         zoomPersistTimerRef.current = null;
         setPdfDefaultScale(nextScale);
       }, ZOOM_PERSIST_DEBOUNCE_MS);
-
-      if (isRestoredRef.current) {
-        const snapshot = buildProgressSnapshot(
-          currentAnchor.page,
-          currentAnchor.pageOffsetRatio,
-          nextScale
-        );
-        if (snapshot) {
-          persisterRef.current.schedule(snapshot);
-        }
-      }
     },
-    [applyPanX, buildProgressSnapshot, setPdfDefaultScale]
+    [applyPanX, setPdfDefaultScale, updateVisibleRangeAndPrune]
   );
 
   const handleZoomIn = useCallback(() => {
@@ -954,7 +1017,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({ book, onClose }) => {
 
   const handleFitWidth = useCallback(() => {
     resetPanX();
-    const containerWidth = contentRef.current?.clientWidth ?? window.innerWidth;
+    const containerWidth = scrollContainerRef.current?.clientWidth ?? contentRef.current?.clientWidth ?? window.innerWidth;
     const availableWidth = Math.max(320, containerWidth - 64);
     const currentInfo = pageInfosRef.current[Math.max(0, positionRef.current.page - 1)];
     const pageBaseWidth = currentInfo?.viewport.width ?? 600;
@@ -963,36 +1026,25 @@ export const PdfReader: React.FC<PdfReaderProps> = ({ book, onClose }) => {
 
   const goToPage = useCallback(
     (pageNumber: number) => {
-      const total = pdfDataRef.current?.pageCount ?? 0;
+      const currentLayout = committedLayoutRef.current;
+      const total = currentLayout.pageCount || (pdfDataRef.current?.pageCount ?? 0);
       if (total <= 0) return;
 
       const targetPage = Math.max(1, Math.min(Math.floor(pageNumber), total));
       const targetAnchor: PdfPositionAnchor = { page: targetPage, pageOffsetRatio: 0 };
 
-      isProgrammaticScrollRef.current = true;
+      zoomSessionAnchorRef.current = null;
+      pendingZoomAnchorRef.current = null;
       positionRef.current = targetAnchor;
       setCurrentPage(targetPage);
 
-      let targetOffset = 0;
-      if (vlistRef.current) {
-        targetOffset = computeScrollOffsetForAnchor(
-          pageInfosRef.current,
-          targetAnchor,
-          scaleRef.current
-        );
-        vlistRef.current.scrollTo(targetOffset);
-      }
+      const scrollEl = scrollContainerRef.current;
+      const viewportH = scrollEl?.clientHeight || window.innerHeight;
+      const targetOffset = computeScrollTopForReadingAnchor(currentLayout, targetAnchor, viewportH);
+      const appliedOffset = scrollEl ? applyProgrammaticScroll(scrollEl, targetOffset) : targetOffset;
 
-      const jumpRange = computeVisiblePageRange(
-        targetOffset,
-        pageInfosRef.current,
-        scaleRef.current
-      );
+      const jumpRange = computeVisiblePageRange(currentLayout, appliedOffset, viewportH);
       updateVisibleRangeAndPrune(jumpRange, true);
-
-      setTimeout(() => {
-        isProgrammaticScrollRef.current = false;
-      }, 100);
 
       if (isRestoredRef.current) {
         const snapshot = buildProgressSnapshot(targetPage, 0, scaleRef.current);
@@ -1001,7 +1053,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({ book, onClose }) => {
         }
       }
     },
-    [buildProgressSnapshot, computeVisiblePageRange, updateVisibleRangeAndPrune]
+    [applyProgrammaticScroll, buildProgressSnapshot, updateVisibleRangeAndPrune]
   );
 
   const toggleFullscreen = useCallback(async () => {
@@ -1108,10 +1160,18 @@ export const PdfReader: React.FC<PdfReaderProps> = ({ book, onClose }) => {
     const handleWheel = (e: WheelEvent) => {
       if (e.ctrlKey || e.metaKey) {
         e.preventDefault();
+        const scrollEl = scrollContainerRef.current;
+        const rect = scrollEl?.getBoundingClientRect();
+        const focal = rect
+          ? {
+              viewportX: e.clientX - rect.left,
+              viewportY: e.clientY - rect.top,
+            }
+          : undefined;
         if (e.deltaY < 0) {
-          handleZoomIn();
+          applyZoomScale(scaleRef.current + PDF_SCALE_STEP, focal);
         } else if (e.deltaY > 0) {
-          handleZoomOut();
+          applyZoomScale(scaleRef.current - PDF_SCALE_STEP, focal);
         }
         return;
       }
@@ -1127,7 +1187,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({ book, onClose }) => {
 
     el.addEventListener('wheel', handleWheel, { passive: false });
     return () => el.removeEventListener('wheel', handleWheel);
-  }, [applyPanX, handleZoomIn, handleZoomOut]);
+  }, [applyPanX, applyZoomScale]);
 
   const handleClose = useCallback(async () => {
     await persisterRef.current.flush();
@@ -1152,6 +1212,19 @@ export const PdfReader: React.FC<PdfReaderProps> = ({ book, onClose }) => {
         Math.abs(existing.viewport.height - viewport.height) <= 0.5)
     ) {
       return;
+    }
+
+    // Preserve exact reading viewport anchor when a page's resolved height alters total offsets
+    if (!pendingZoomAnchorRef.current && isRestoredRef.current) {
+      const scrollEl = scrollContainerRef.current;
+      const currentLayout = committedLayoutRef.current;
+      if (scrollEl && currentLayout.pageCount > 0) {
+        pendingZoomAnchorRef.current = captureZoomAnchor(
+          currentLayout,
+          scrollEl.scrollTop,
+          scrollEl.clientHeight || window.innerHeight
+        );
+      }
     }
 
     setPageInfos((prev) => {
@@ -1202,16 +1275,23 @@ export const PdfReader: React.FC<PdfReaderProps> = ({ book, onClose }) => {
     [goToPage]
   );
 
-  const renderPageItem = useCallback(
-    (pageInfo: PageInfo) => {
-      const pageNum = pageInfo.pageNumber;
-      const width = pageInfo.viewport.width * scale;
-      const height = pageInfo.viewport.height * scale;
+  const mountedPages = useMemo(() => {
+    if (pageInfos.length === 0 || layout.pageCount === 0) return [];
 
-      const minRenderPage = visibleRange.start - RENDER_OFFSET_PAGES;
-      const maxRenderPage = visibleRange.end + RENDER_OFFSET_PAGES;
-      const minKeepPage = visibleRange.start - KEEP_OFFSET_PAGES;
-      const maxKeepPage = visibleRange.end + KEEP_OFFSET_PAGES;
+    const mountStart = Math.max(1, visibleRange.start - MOUNT_OFFSET_PAGES);
+    const mountEnd = Math.min(pageInfos.length, visibleRange.end + MOUNT_OFFSET_PAGES);
+    const minRenderPage = visibleRange.start - RENDER_OFFSET_PAGES;
+    const maxRenderPage = visibleRange.end + RENDER_OFFSET_PAGES;
+    const minKeepPage = visibleRange.start - KEEP_OFFSET_PAGES;
+    const maxKeepPage = visibleRange.end + KEEP_OFFSET_PAGES;
+
+    const items: React.ReactNode[] = [];
+    for (let pageNum = mountStart; pageNum <= mountEnd; pageNum++) {
+      const idx = pageNum - 1;
+      const pageInfo = pageInfos[idx];
+      const width = pageInfo.viewport.width * scale;
+      const height = layout.pageHeights[idx];
+      const top = layout.pageTops[idx];
 
       let renderMode: PdfPageRenderMode = 'release';
       if (pageNum >= minRenderPage && pageNum <= maxRenderPage) {
@@ -1225,11 +1305,19 @@ export const PdfReader: React.FC<PdfReaderProps> = ({ book, onClose }) => {
           ? 0
           : Math.min(Math.abs(pageNum - visibleRange.start), Math.abs(pageNum - visibleRange.end));
 
-      return (
+      items.push(
         <div
           key={pageNum}
           className="pdf-page-slot"
-          style={{ paddingBottom: PAGE_GAP }}
+          style={{
+            position: 'absolute',
+            top: `${top}px`,
+            left: 0,
+            width: '100%',
+            height: `${height}px`,
+            contain: 'layout style',
+            overflowAnchor: 'none',
+          }}
         >
           <div className="pdf-page-pan-layer">
             <PdfPage
@@ -1253,27 +1341,25 @@ export const PdfReader: React.FC<PdfReaderProps> = ({ book, onClose }) => {
           </div>
         </div>
       );
-    },
-    [
-      scale,
-      renderScale,
-      visibleRange.start,
-      visibleRange.end,
-      isScrolling,
-      renderCoordinator,
-      pageCache,
-      readerSettings.epubTheme,
-      readerSettings.pdfColorMode,
-      readerSettings.pdfScanEnhance,
-      handleViewportResolved,
-      handlePageRenderError,
-    ]
-  );
+    }
 
-  const vlistBufferSize = useMemo(() => {
-    const sampleHeight = (pageInfos[0]?.viewport.height ?? 800) * scale + PAGE_GAP;
-    return Math.min(2400, Math.max(400, Math.round(sampleHeight * RENDER_OFFSET_PAGES)));
-  }, [pageInfos, scale]);
+    return items;
+  }, [
+    pageInfos,
+    layout,
+    scale,
+    renderScale,
+    visibleRange.start,
+    visibleRange.end,
+    isScrolling,
+    renderCoordinator,
+    pageCache,
+    readerSettings.epubTheme,
+    readerSettings.pdfColorMode,
+    readerSettings.pdfScanEnhance,
+    handleViewportResolved,
+    handlePageRenderError,
+  ]);
 
   if (loadError) {
     return (
@@ -1333,19 +1419,29 @@ export const PdfReader: React.FC<PdfReaderProps> = ({ book, onClose }) => {
               touchAction: interactionMode === 'pan' ? 'none' : 'auto',
             }}
           >
-            <VList
-              ref={vlistRef}
-              data={pageInfos}
-              bufferSize={vlistBufferSize}
+            <div
+              ref={scrollContainerRef}
               onScroll={handleScroll}
               style={{
                 height: '100%',
+                width: '100%',
+                overflowY: 'auto',
                 overflowX: 'hidden',
-                padding: `${LIST_TOP_PADDING}px 0 96px`,
+                position: 'relative',
+                overflowAnchor: 'none',
               }}
             >
-              {renderPageItem}
-            </VList>
+              <div
+                style={{
+                  position: 'relative',
+                  width: '100%',
+                  height: `${layout.totalHeight}px`,
+                  overflowAnchor: 'none',
+                }}
+              >
+                {mountedPages}
+              </div>
+            </div>
           </div>
         )}
       </main>
