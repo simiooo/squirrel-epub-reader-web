@@ -297,20 +297,6 @@
   will-change: transform;
 }
 
-.pdf-page-divider-slot {
-  position: absolute;
-  top: 100%;
-  left: 0;
-  width: 100%;
-  display: flex;
-  align-items: center;
-  pointer-events: none;
-}
-
-.pdf-page-divider {
-  width: 100%;
-}
-
 .pdf-canvas-viewport.pdf-pan-mode {
   cursor: grab;
   user-select: none;

@@ -534,6 +534,9 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(({
         height: `${height}px`,
         position: 'relative',
         margin: 0,
+        boxSizing: 'border-box',
+        border: `1px solid ${token.colorBorderSecondary}`,
+        borderRadius: token.borderRadiusLG,
         overflow: 'hidden',
         isolation: 'isolate',
       }}
