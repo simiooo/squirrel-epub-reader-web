@@ -160,13 +160,11 @@ const BookReaderInner: React.FC<BookReaderProps> = ({ book, onClose }) => {
   const [loadError, setLoadError] = useState<BookLoadError | null>(null);
   const [retryToken, setRetryToken] = useState(0);
   const [tocToChapterMap, setTocToChapterMap] = useState<Map<string, number>>(new Map());
-  const [isQuietReading, setIsQuietReading] = useState(false);
   const [scrubIndex, setScrubIndex] = useState<number | null>(null);
   const [activeWidget, setActiveWidget] = useState<'toc' | 'control'>('control');
 
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const chapterContentRef = useRef<HTMLDivElement>(null);
-  const lastScrollTopRef = useRef(0);
   const chapterScrollRatioRef = useRef(0);
   const isRestoredRef = useRef(false);
   const pendingScrollRestoreRef = useRef<PendingScrollRestore | null>(null);
@@ -464,10 +462,8 @@ const BookReaderInner: React.FC<BookReaderProps> = ({ book, onClose }) => {
 
         const maxScrollAfter = Math.max(0, container.scrollHeight - container.clientHeight);
         const ratioAfter = maxScrollAfter > 0 ? container.scrollTop / maxScrollAfter : 0;
-        lastScrollTopRef.current = container.scrollTop;
         chapterScrollRatioRef.current = ratioAfter;
         setChapterScrollRatio(ratioAfter);
-        setIsQuietReading(false);
 
         requestAnimationFrame(() => {
           if (!cancelled) {
@@ -535,12 +531,6 @@ const BookReaderInner: React.FC<BookReaderProps> = ({ book, onClose }) => {
       const maxScroll = Math.max(0, container.scrollHeight - container.clientHeight);
       const ratio = maxScroll > 0 ? Math.min(1, Math.max(0, scrollTop / maxScroll)) : 0;
 
-      if (scrollTop > lastScrollTopRef.current + 8 && scrollTop > 72) {
-        setIsQuietReading(true);
-      } else if (scrollTop < lastScrollTopRef.current - 8 || scrollTop <= 16) {
-        setIsQuietReading(false);
-      }
-      lastScrollTopRef.current = scrollTop;
       chapterScrollRatioRef.current = ratio;
       setChapterScrollRatio(ratio);
 
@@ -594,7 +584,6 @@ const BookReaderInner: React.FC<BookReaderProps> = ({ book, onClose }) => {
       chapterScrollRatioRef.current = 0;
       setCurrentChapterIndex(targetIndex);
       setChapterScrollRatio(0);
-      setIsQuietReading(false);
 
       const snapshot = buildProgressSnapshot(targetIndex, 0, 0);
       if (snapshot) {
@@ -771,10 +760,6 @@ const BookReaderInner: React.FC<BookReaderProps> = ({ book, onClose }) => {
     );
   }
 
-  const glassStyle: React.CSSProperties = {
-    backgroundColor: activeSwatch.glassBg,
-  };
-
   const previewChapterIndex = scrubIndex ?? currentChapterIndex;
   const previewChapterTitle = chapters[previewChapterIndex]?.title || book.metadata.title;
 
@@ -911,9 +896,6 @@ const BookReaderInner: React.FC<BookReaderProps> = ({ book, onClose }) => {
           onPositionChange={setTocWidgetPosition}
           zIndex={activeWidget === 'toc' ? 145 : 140}
           onBringToFront={() => setActiveWidget('toc')}
-          isDark={activeSwatch.isDark}
-          glassStyle={glassStyle}
-          quiet={isQuietReading}
           renderCollapsed={() => (
             <Tooltip title={`${t('reader.toc')} ([) · ${t('reader.dragToMove')}`} placement="right">
               <button
@@ -973,9 +955,6 @@ const BookReaderInner: React.FC<BookReaderProps> = ({ book, onClose }) => {
           onPositionChange={setControlWidgetPosition}
           zIndex={activeWidget === 'control' ? 145 : 140}
           onBringToFront={() => setActiveWidget('control')}
-          isDark={activeSwatch.isDark}
-          glassStyle={glassStyle}
-          quiet={isQuietReading}
           renderCollapsed={() => (
             <Tooltip title={`${t('reader.controls')} · ${t('reader.dragToMove')}`} placement="top">
               <button

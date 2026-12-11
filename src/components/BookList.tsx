@@ -311,7 +311,11 @@ export const BookList: React.FC<BookListProps> = ({
                           }
                         }}
                         disabled={isSynced}
-                        style={isSynced ? { background: `${token.colorSuccess}b3` } : undefined}
+                        style={
+                          isSynced
+                            ? { background: token.colorSuccess, borderColor: token.colorSuccess }
+                            : undefined
+                        }
                       >
                         {isSynced ? t('cloudStorage.cloudBooks.syncStatus.synced') : t('cloudStorage.sync')}
                       </Button>

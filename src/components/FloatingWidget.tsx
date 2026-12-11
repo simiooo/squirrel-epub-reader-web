@@ -35,9 +35,6 @@ interface FloatingWidgetProps {
   onPositionChange: (xRatio: number, yRatio: number) => void;
   zIndex: number;
   onBringToFront?: () => void;
-  isDark?: boolean;
-  glassStyle?: React.CSSProperties;
-  quiet?: boolean;
   ariaLabel: string;
   renderCollapsed: (helpers: FloatingWidgetRenderHelpers) => React.ReactNode;
   renderMinimal: (helpers: FloatingWidgetRenderHelpers) => React.ReactNode;
@@ -101,9 +98,6 @@ export const FloatingWidget: React.FC<FloatingWidgetProps> = ({
   onPositionChange,
   zIndex,
   onBringToFront,
-  isDark = false,
-  glassStyle,
-  quiet = false,
   ariaLabel,
   renderCollapsed,
   renderMinimal,
@@ -377,9 +371,7 @@ export const FloatingWidget: React.FC<FloatingWidgetProps> = ({
       onPointerMove={handlePointerMove}
       onPointerUp={finishDrag}
       onPointerCancel={finishDrag}
-      className={`floating-widget-shell ${isDark ? 'floating-surface-dark' : 'floating-surface'} ${
-        quiet && mode !== 'full' && !isDragging ? 'is-quiet' : ''
-      } ${isDragging ? 'is-dragging' : ''}`}
+      className={`floating-widget-shell ${isDragging ? 'is-dragging' : ''}`}
       style={{
         position: 'fixed',
         top: 0,
@@ -387,12 +379,13 @@ export const FloatingWidget: React.FC<FloatingWidgetProps> = ({
         transform: `translate3d(${coords.x}px, ${coords.y}px, 0)`,
         zIndex,
         borderRadius,
-        border: `1px solid ${token.colorBorder}`,
+        backgroundColor: token.colorBgElevated,
+        border: `1px solid ${token.colorBorderSecondary}`,
+        boxShadow: token.boxShadowSecondary,
         color: token.colorText,
-        opacity: measured ? undefined : 0,
+        opacity: measured ? 1 : 0,
         touchAction: mode === 'collapsed' ? 'none' : undefined,
         cursor: mode === 'collapsed' ? (isDragging ? 'grabbing' : 'grab') : undefined,
-        ...glassStyle,
       }}
     >
       {mode === 'collapsed' && renderCollapsed(helpers)}

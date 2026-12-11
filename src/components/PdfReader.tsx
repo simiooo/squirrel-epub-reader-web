@@ -171,13 +171,11 @@ export const PdfReader: React.FC<PdfReaderProps> = ({ book, onClose }) => {
   const [pageInfos, setPageInfos] = useState<PageInfo[]>([]);
   const [currentPage, setCurrentPage] = useState(1);
   const [isFullscreen, setIsFullscreen] = useState(false);
-  const [isQuietReading, setIsQuietReading] = useState(false);
   const [outlineSearch, setOutlineSearch] = useState('');
   const [activeWidget, setActiveWidget] = useState<'toc' | 'control'>('control');
 
   const vlistRef = useRef<VListHandle>(null);
   const contentRef = useRef<HTMLDivElement>(null);
-  const lastScrollOffsetRef = useRef(0);
 
   const pageInfosRef = useRef<PageInfo[]>([]);
   const pdfDataRef = useRef<ParsedPdf | null>(null);
@@ -464,7 +462,6 @@ export const PdfReader: React.FC<PdfReaderProps> = ({ book, onClose }) => {
             scaleRef.current
           );
           vlistRef.current.scrollTo(offset);
-          lastScrollOffsetRef.current = offset;
         }
 
         unlockTimer = setTimeout(() => {
@@ -502,7 +499,6 @@ export const PdfReader: React.FC<PdfReaderProps> = ({ book, onClose }) => {
       if (vlistRef.current) {
         const offset = computeScrollOffsetForAnchor(pageInfosRef.current, anchor, scale);
         vlistRef.current.scrollTo(offset);
-        lastScrollOffsetRef.current = offset;
       }
 
       unlockTimer = setTimeout(() => {
@@ -544,13 +540,6 @@ export const PdfReader: React.FC<PdfReaderProps> = ({ book, onClose }) => {
 
   const handleScroll = useCallback(
     (offset: number) => {
-      if (offset > lastScrollOffsetRef.current + 12 && offset > 90) {
-        setIsQuietReading(true);
-      } else if (offset < lastScrollOffsetRef.current - 12 || offset <= 24) {
-        setIsQuietReading(false);
-      }
-      lastScrollOffsetRef.current = offset;
-
       if (!isRestoredRef.current || isProgrammaticScrollRef.current) {
         return;
       }
@@ -643,7 +632,6 @@ export const PdfReader: React.FC<PdfReaderProps> = ({ book, onClose }) => {
           scaleRef.current
         );
         vlistRef.current.scrollTo(offset);
-        lastScrollOffsetRef.current = offset;
       }
 
       setTimeout(() => {
@@ -840,10 +828,6 @@ export const PdfReader: React.FC<PdfReaderProps> = ({ book, onClose }) => {
   const ringCircumference = 2 * Math.PI * ringRadius;
   const ringOffset = ringCircumference * (1 - progressPercent / 100);
 
-  const glassStyle: React.CSSProperties = {
-    backgroundColor: 'rgba(255, 252, 247, 0.9)',
-  };
-
   return (
     <div
       ref={contentRef}
@@ -900,8 +884,6 @@ export const PdfReader: React.FC<PdfReaderProps> = ({ book, onClose }) => {
           onPositionChange={setTocWidgetPosition}
           zIndex={activeWidget === 'toc' ? 145 : 140}
           onBringToFront={() => setActiveWidget('toc')}
-          glassStyle={glassStyle}
-          quiet={isQuietReading}
           renderCollapsed={() => (
             <Tooltip title={`${t('reader.toc')} ([) · ${t('reader.dragToMove')}`} placement="right">
               <button
@@ -1007,8 +989,6 @@ export const PdfReader: React.FC<PdfReaderProps> = ({ book, onClose }) => {
           onPositionChange={setControlWidgetPosition}
           zIndex={activeWidget === 'control' ? 145 : 140}
           onBringToFront={() => setActiveWidget('control')}
-          glassStyle={glassStyle}
-          quiet={isQuietReading}
           renderCollapsed={() => (
             <Tooltip title={`${t('reader.controls')} · ${t('reader.dragToMove')}`} placement="top">
               <button

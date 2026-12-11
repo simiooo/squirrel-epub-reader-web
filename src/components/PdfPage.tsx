@@ -278,7 +278,7 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(({
             justifyContent: 'center',
             alignItems: 'center',
             gap: token.marginXS,
-            backgroundColor: 'rgba(255, 255, 255, 0.72)',
+            backgroundColor: token.colorBgContainer,
             zIndex: 2,
           }}
         >

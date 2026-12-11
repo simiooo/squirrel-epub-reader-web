@@ -1,45 +1,21 @@
-/* Floating glass surfaces, draggable 3-mode reader widgets, and bookshelf chrome */
-/* All visual tokens reference Ant Design native `--antd-*` CSS variables */
+/* Solid Ant Design-themed floating widgets, bookshelf header, and controls */
+/* Zero transparency/blur: all surfaces use solid opaque Ant Design tokens */
 
 .tabular-nums {
   font-variant-numeric: tabular-nums;
 }
 
-.floating-surface {
-  backdrop-filter: blur(18px) saturate(1.4);
-  -webkit-backdrop-filter: blur(18px) saturate(1.4);
-  box-shadow: var(--antd-box-shadow-secondary, 0 8px 24px rgba(62, 39, 35, 0.12));
-}
-
-.floating-surface-dark {
-  backdrop-filter: blur(18px) saturate(1.3);
-  -webkit-backdrop-filter: blur(18px) saturate(1.3);
-  box-shadow:
-    0 12px 32px rgba(0, 0, 0, 0.45),
-    0 2px 8px rgba(0, 0, 0, 0.28);
-}
-
 /* Draggable 3-mode floating widget shell */
 .floating-widget-shell {
-  transition: opacity 0.22s ease, box-shadow 0.2s ease, border-radius 0.2s ease;
+  transition: box-shadow 0.2s ease, border-radius 0.2s ease;
   user-select: none;
   will-change: transform;
 }
 
-.floating-widget-shell.is-quiet {
-  opacity: 0.42;
-}
-
-.floating-widget-shell.is-quiet:hover,
-.floating-widget-shell.is-quiet:focus-within {
-  opacity: 1;
-}
-
 .floating-widget-shell.is-dragging {
-  opacity: 1;
   transition: none;
   box-shadow:
-    0 16px 40px rgba(0, 0, 0, 0.18),
+    var(--antd-box-shadow-secondary, 0 12px 32px rgba(0, 0, 0, 0.16)),
     0 0 0 2px var(--antd-color-primary, #D4884A);
 }
 
@@ -75,7 +51,7 @@
   pointer-events: none;
 }
 
-/* Mode 2: Minimal floating glass pill */
+/* Mode 2: Minimal floating pill */
 .floating-minimal-pill {
   height: 40px;
   padding: 0 8px 0 6px;
@@ -174,7 +150,7 @@
   background-color: var(--antd-color-fill-secondary, rgba(0, 0, 0, 0.06)) !important;
 }
 
-/* Sticky floating bookshelf header */
+/* Sticky solid bookshelf header */
 .bookshelf-floating-header {
   position: sticky;
   top: 12px;
@@ -184,11 +160,9 @@
   min-height: 56px;
   padding: 10px 14px;
   border-radius: var(--antd-border-radius-outer, 16px);
-  background: rgba(255, 252, 247, 0.88);
-  border: 1px solid var(--antd-color-border, #E0D6C8);
-  backdrop-filter: blur(18px) saturate(1.4);
-  -webkit-backdrop-filter: blur(18px) saturate(1.4);
-  box-shadow: var(--antd-box-shadow, 0 6px 22px rgba(62, 39, 35, 0.06));
+  background: var(--antd-color-bg-container, #FFFFFF);
+  border: 1px solid var(--antd-color-border-secondary, #EDE7DD);
+  box-shadow: var(--antd-box-shadow, 0 2px 10px rgba(62, 39, 35, 0.08));
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -196,14 +170,12 @@
   flex-wrap: wrap;
 }
 
-/* Full-screen drag-and-drop import overlay */
+/* Full-screen solid drag-and-drop import overlay */
 .bookshelf-drop-overlay {
   position: fixed;
   inset: 0;
   z-index: 1000;
-  background: rgba(250, 247, 242, 0.86);
-  backdrop-filter: blur(14px);
-  -webkit-backdrop-filter: blur(14px);
+  background: var(--antd-color-bg-layout, #FAF7F2);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -216,7 +188,7 @@
   border-radius: 20px;
   border: 2px dashed var(--antd-color-primary, #D4884A);
   background: var(--antd-color-bg-container, #FFFFFF);
-  box-shadow: var(--antd-box-shadow-secondary, 0 20px 48px rgba(62, 39, 35, 0.14));
+  box-shadow: var(--antd-box-shadow-secondary, 0 8px 24px rgba(62, 39, 35, 0.12));
   text-align: center;
 }
 
@@ -242,12 +214,45 @@
 
 .theme-swatch-btn.is-active {
   border-color: var(--antd-color-primary, #D4884A);
-  box-shadow: 0 0 0 2px rgba(212, 136, 74, 0.24);
+  box-shadow: 0 0 0 2px var(--antd-color-primary-border, rgba(212, 136, 74, 0.3));
 }
 
-/* Subtle image dimming in dark EPUB mode */
+/* High-contrast syntax highlighting overrides for dark EPUB theme */
 .reader-theme-dark .chapter-content img {
   filter: brightness(0.92);
+}
+
+.reader-theme-dark .chapter-content .hljs {
+  color: #E6DFD5;
+  background: transparent;
+}
+
+.reader-theme-dark .chapter-content .hljs-keyword,
+.reader-theme-dark .chapter-content .hljs-selector-tag,
+.reader-theme-dark .chapter-content .hljs-type {
+  color: #FF8A7A;
+}
+
+.reader-theme-dark .chapter-content .hljs-string,
+.reader-theme-dark .chapter-content .hljs-attr,
+.reader-theme-dark .chapter-content .hljs-regexp {
+  color: #A5D6A7;
+}
+
+.reader-theme-dark .chapter-content .hljs-number,
+.reader-theme-dark .chapter-content .hljs-literal,
+.reader-theme-dark .chapter-content .hljs-variable {
+  color: #82B1FF;
+}
+
+.reader-theme-dark .chapter-content .hljs-title,
+.reader-theme-dark .chapter-content .hljs-section {
+  color: #D1A3FF;
+}
+
+.reader-theme-dark .chapter-content .hljs-comment,
+.reader-theme-dark .chapter-content .hljs-quote {
+  color: #9C9288;
 }
 
 @media (prefers-reduced-motion: reduce) {
