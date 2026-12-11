@@ -438,7 +438,7 @@ export const FloatingWidget: React.FC<FloatingWidgetProps> = ({
         borderRadius,
         backgroundColor: token.colorBgElevated,
         border: `1px solid ${token.colorBorderSecondary}`,
-        boxShadow: token.boxShadowSecondary,
+        boxShadow: isDragging ? undefined : 'var(--reader-shadow-floating)',
         color: token.colorText,
         opacity: measured ? 1 : 0,
         touchAction: mode === 'collapsed' ? 'none' : undefined,

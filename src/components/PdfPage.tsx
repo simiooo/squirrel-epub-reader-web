@@ -526,16 +526,16 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(({
 
   return (
     <div
-      className={className}
+      className={`pdf-page-surface${className ? ` ${className}` : ''}`}
       style={{
         width: `${width}px`,
         height: `${height}px`,
         position: 'relative',
         backgroundColor: token.colorBgContainer,
-        boxShadow: token.boxShadow,
         margin: 0,
         overflow: 'hidden',
-        borderRadius: 2,
+        borderRadius: token.borderRadiusLG,
+        isolation: 'isolate',
       }}
     >
       <canvas
@@ -560,7 +560,7 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(({
         }}
       />
       {renderMode === 'render' &&
-        (isZooming || isRendering || !hasPainted || paintedScale !== renderScale) &&
+        (isRendering || !hasPainted || (!isZooming && paintedScale !== renderScale)) &&
         !errorMessage && (
         <div
           className="pdf-page-render-overlay"

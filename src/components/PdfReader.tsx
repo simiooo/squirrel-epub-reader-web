@@ -91,8 +91,11 @@ const KEEP_OFFSET_PAGES = 3;
 const MOUNT_OFFSET_PAGES = KEEP_OFFSET_PAGES + 1;
 /** Keep decoded raw bitmaps in LRU cache within this page margin around viewport */
 const CACHE_KEEP_OFFSET_PAGES = 5;
-/** Wait for a zoom pause before rasterizing crisp PDF.js bitmaps */
-const ZOOM_RENDER_DEBOUNCE_MS = 240;
+/** Idle delay before committing the final crisp PDF.js render */
+const ZOOM_RENDER_DEBOUNCE_MS = 160;
+/** Time constant for interruptible, frame-rate independent zoom smoothing */
+const ZOOM_ANIMATION_TAU_MS = 48;
+const ZOOM_ANIMATION_SNAP = 0.0005;
 /** Debounce delay before persisting default zoom scale to settings store */
 const ZOOM_PERSIST_DEBOUNCE_MS = 300;
 /** Delay after last scroll event before considering scroll settled */
@@ -142,6 +145,10 @@ export const PdfReader: React.FC<PdfReaderProps> = ({ book, onClose }) => {
   const [scale, setScale] = useState<number>(() =>
     clampPdfScale(readerSettings.pdfDefaultScale, 1.0)
   );
+  const [targetScale, setTargetScale] = useState<number>(() =>
+    clampPdfScale(readerSettings.pdfDefaultScale, 1.0)
+  );
+  const [isZoomAnimating, setIsZoomAnimating] = useState(false);
   const [renderScale, setRenderScale] = useState<number>(() =>
     clampPdfScale(readerSettings.pdfDefaultScale, 1.0)
   );
@@ -167,6 +174,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({ book, onClose }) => {
   const pageInfosRef = useRef<PageInfo[]>([]);
   const pdfDataRef = useRef<ParsedPdf | null>(null);
   const scaleRef = useRef(scale);
+  const targetScaleRef = useRef(targetScale);
   const defaultScaleRef = useRef(readerSettings.pdfDefaultScale);
   const committedLayoutRef = useRef<PdfPageLayout>(EMPTY_PDF_LAYOUT);
   const lastViewportSizeRef = useRef<{ width: number; height: number }>({ width: 0, height: 0 });
@@ -186,13 +194,17 @@ export const PdfReader: React.FC<PdfReaderProps> = ({ book, onClose }) => {
   const isScrollingRef = useRef(false);
   const scrollSettleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const zoomRenderTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const zoomAnimationRafRef = useRef<number | null>(null);
+  const zoomCommitPendingRef = useRef(false);
+  const zoomFocalRef = useRef<{ viewportX?: number; viewportY?: number } | undefined>(undefined);
   const zoomPersistTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const wheelPanRafRef = useRef<number | null>(null);
   const wheelPanDeltaRef = useRef(0);
   const wheelPanSyncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const layout = useMemo(() => buildPdfPageLayout(pageInfos, scale), [pageInfos, scale]);
-  const isZooming = Math.abs(scale - renderScale) >= 0.001;
+  const isZooming =
+    Math.abs(targetScale - renderScale) >= 0.001 || Math.abs(targetScale - scale) >= 0.001;
 
   const panXRef = useRef(0);
   const panDragRef = useRef<{
@@ -287,6 +299,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({ book, onClose }) => {
       cancelProgrammaticUnlock();
       if (scrollSettleTimerRef.current) clearTimeout(scrollSettleTimerRef.current);
       if (zoomRenderTimerRef.current) clearTimeout(zoomRenderTimerRef.current);
+      if (zoomAnimationRafRef.current !== null) cancelAnimationFrame(zoomAnimationRafRef.current);
       if (zoomPersistTimerRef.current) clearTimeout(zoomPersistTimerRef.current);
       if (wheelPanSyncTimerRef.current) clearTimeout(wheelPanSyncTimerRef.current);
       if (wheelPanRafRef.current !== null) cancelAnimationFrame(wheelPanRafRef.current);
@@ -511,6 +524,13 @@ export const PdfReader: React.FC<PdfReaderProps> = ({ book, onClose }) => {
       pendingInitialRestoreRef.current = null;
       pendingZoomAnchorRef.current = null;
       zoomSessionAnchorRef.current = null;
+      zoomCommitPendingRef.current = false;
+      zoomFocalRef.current = undefined;
+      setIsZoomAnimating(false);
+      if (zoomAnimationRafRef.current !== null) {
+        cancelAnimationFrame(zoomAnimationRafRef.current);
+        zoomAnimationRafRef.current = null;
+      }
 
       setLoading(true);
       setLoadError(null);
@@ -602,6 +622,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({ book, onClose }) => {
         pdfDataRef.current = parsed;
         pageInfosRef.current = infos;
         scaleRef.current = restored.scale;
+        targetScaleRef.current = restored.scale;
         positionRef.current = {
           page: restored.page,
           pageOffsetRatio: restored.pageOffsetRatio,
@@ -617,6 +638,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({ book, onClose }) => {
         setPageCache(cache);
         setPageInfos(infos);
         setScale(restored.scale);
+        setTargetScale(restored.scale);
         setRenderScale(restored.scale);
         setCurrentPage(restored.page);
         setVisibleRange({ start: restored.page, end: initialEnd });
@@ -722,7 +744,9 @@ export const PdfReader: React.FC<PdfReaderProps> = ({ book, onClose }) => {
     // 2. Relocate to exact current reading page & intra-page focal point after zoom or page-height refinement
     const zoomAnchor = pendingZoomAnchorRef.current;
     if (zoomAnchor) {
-      pendingZoomAnchorRef.current = null;
+      if (!isZoomAnimating) {
+        pendingZoomAnchorRef.current = null;
+      }
 
       const targetOffset = computeScrollTopForZoomAnchor(layout, zoomAnchor, viewportH);
       const appliedOffset = applyProgrammaticScroll(scrollEl, targetOffset);
@@ -733,7 +757,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({ book, onClose }) => {
       setCurrentPage((prev) => (prev === pos.page ? prev : pos.page));
       updateVisibleRangeAndPrune(range, false);
 
-      if (isRestoredRef.current) {
+      if (!isZoomAnimating && isRestoredRef.current) {
         const snapshot = buildProgressSnapshot(pos.page, pos.pageOffsetRatio, layout.scale);
         if (snapshot) {
           persisterRef.current.schedule(snapshot);
@@ -743,6 +767,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({ book, onClose }) => {
   }, [
     layout,
     loading,
+    isZoomAnimating,
     applyProgrammaticScroll,
     buildProgressSnapshot,
     updateVisibleRangeAndPrune,
@@ -898,7 +923,12 @@ export const PdfReader: React.FC<PdfReaderProps> = ({ book, onClose }) => {
       zoomRenderTimerRef.current = null;
     }
 
-    const nextScale = scaleRef.current;
+    const nextScale = targetScaleRef.current;
+    if (zoomAnimationRafRef.current !== null) {
+      zoomCommitPendingRef.current = true;
+      return;
+    }
+    zoomCommitPendingRef.current = false;
     setRenderScale((prev) => (Math.abs(prev - nextScale) < 0.001 ? prev : nextScale));
     pageCacheRef.current?.pruneOtherScales(nextScale);
 
@@ -913,6 +943,84 @@ export const PdfReader: React.FC<PdfReaderProps> = ({ book, onClose }) => {
       updateVisibleRangeAndPrune(settledRange, true);
     }
   }, [updateVisibleRangeAndPrune]);
+
+  const applyZoomPan = useCallback(
+    (prevScale: number, nextScale: number) => {
+      if (prevScale <= 0) return;
+      const focal = zoomFocalRef.current;
+      const viewportW = scrollContainerRef.current?.clientWidth || window.innerWidth;
+      const scaleRatio = nextScale / prevScale;
+      const anchorPageInfo = pageInfosRef.current[Math.max(0, positionRef.current.page - 1)];
+      const nextPageW = (anchorPageInfo?.viewport.width ?? 600) * nextScale;
+
+      if (
+        typeof focal?.viewportX === 'number' &&
+        Number.isFinite(focal.viewportX) &&
+        (nextPageW > viewportW || panXRef.current !== 0)
+      ) {
+        if (nextPageW <= viewportW && nextScale < prevScale) {
+          const scaledPan = panXRef.current * scaleRatio;
+          applyPanX(Math.abs(scaledPan) < 4 ? 0 : scaledPan, { forScale: nextScale });
+        } else {
+          const dxFromCenter = focal.viewportX - viewportW / 2;
+          const nextPan = dxFromCenter - (dxFromCenter - panXRef.current) * scaleRatio;
+          applyPanX(nextPan, { forScale: nextScale });
+        }
+      } else if (panXRef.current !== 0) {
+        applyPanX(panXRef.current * scaleRatio, { forScale: nextScale });
+      }
+    },
+    [applyPanX]
+  );
+
+  const animateToScale = useCallback(
+    (nextScale: number) => {
+      if (zoomAnimationRafRef.current !== null) {
+        cancelAnimationFrame(zoomAnimationRafRef.current);
+        zoomAnimationRafRef.current = null;
+      }
+
+      const fromScale = scaleRef.current;
+      const finish = () => {
+        zoomAnimationRafRef.current = null;
+        applyZoomPan(scaleRef.current, nextScale);
+        scaleRef.current = nextScale;
+        setScale(nextScale);
+        setPanXDisplay(panXRef.current);
+        setIsZoomAnimating(false);
+        if (zoomCommitPendingRef.current) {
+          commitZoomRender();
+        }
+      };
+
+      setIsZoomAnimating(true);
+      if (
+        Math.abs(nextScale - fromScale) < ZOOM_ANIMATION_SNAP ||
+        window.matchMedia('(prefers-reduced-motion: reduce)').matches
+      ) {
+        finish();
+        return;
+      }
+
+      const startedAt = performance.now();
+      const step = (timestamp: number) => {
+        const elapsed = timestamp - startedAt;
+        const remaining = Math.exp(-elapsed / ZOOM_ANIMATION_TAU_MS);
+        const nextDisplayScale = nextScale + (fromScale - nextScale) * remaining;
+        applyZoomPan(scaleRef.current, nextDisplayScale);
+        scaleRef.current = nextDisplayScale;
+        setScale(nextDisplayScale);
+
+        if (Math.abs(nextDisplayScale - nextScale) < ZOOM_ANIMATION_SNAP) {
+          finish();
+        } else {
+          zoomAnimationRafRef.current = requestAnimationFrame(step);
+        }
+      };
+      zoomAnimationRafRef.current = requestAnimationFrame(step);
+    },
+    [applyZoomPan, commitZoomRender]
+  );
 
   // Releasing Ctrl/Meta starts the final wheel-zoom render without waiting for the idle timer.
   useEffect(() => {
@@ -933,19 +1041,23 @@ export const PdfReader: React.FC<PdfReaderProps> = ({ book, onClose }) => {
         clearTimeout(zoomPersistTimerRef.current);
         zoomPersistTimerRef.current = null;
       }
+      if (zoomAnimationRafRef.current !== null) {
+        cancelAnimationFrame(zoomAnimationRafRef.current);
+        zoomAnimationRafRef.current = null;
+      }
+      zoomCommitPendingRef.current = false;
     };
   }, [commitZoomRender]);
 
   const applyZoomScale = useCallback(
     (nextRawScale: number, focal?: { viewportX?: number; viewportY?: number }) => {
       const nextScale = clampPdfScale(nextRawScale, 1.0);
-      const prevScale = scaleRef.current;
+      const prevScale = targetScaleRef.current;
       if (Math.abs(nextScale - prevScale) < 0.001) return;
 
       const scrollEl = scrollContainerRef.current;
       const committedLayout = committedLayoutRef.current;
       const viewportH = scrollEl?.clientHeight || window.innerHeight;
-      const viewportW = scrollEl?.clientWidth || window.innerWidth;
 
       // Capture exact current reading page & intra-page focal point from the committed DOM layout.
       // Reuse the active zoom session anchor during rapid consecutive ticks to prevent drift or
@@ -980,41 +1092,15 @@ export const PdfReader: React.FC<PdfReaderProps> = ({ book, onClose }) => {
 
       zoomSessionAnchorRef.current = anchor;
       pendingZoomAnchorRef.current = anchor;
-      scaleRef.current = nextScale;
+      targetScaleRef.current = nextScale;
+      setTargetScale(nextScale);
+      zoomFocalRef.current = focal;
 
-      if (prevScale > 0) {
-        const scaleRatio = nextScale / prevScale;
-        const anchorPageInfo = pageInfosRef.current[Math.max(0, anchor.page - 1)];
-        const nextPageW = (anchorPageInfo?.viewport.width ?? 600) * nextScale;
-
-        if (
-          typeof focal?.viewportX === 'number' &&
-          Number.isFinite(focal.viewportX) &&
-          (nextPageW > viewportW || panXRef.current !== 0)
-        ) {
-          if (nextPageW <= viewportW && nextScale < prevScale) {
-            const scaledPan = panXRef.current * scaleRatio;
-            applyPanX(Math.abs(scaledPan) < 4 ? 0 : scaledPan, {
-              syncState: true,
-              forScale: nextScale,
-            });
-          } else {
-            const dxFromCenter = focal.viewportX - viewportW / 2;
-            const nextPan = dxFromCenter - (dxFromCenter - panXRef.current) * scaleRatio;
-            applyPanX(nextPan, { syncState: true, forScale: nextScale });
-          }
-        } else if (panXRef.current !== 0) {
-          applyPanX(panXRef.current * scaleRatio, {
-            syncState: true,
-            forScale: nextScale,
-          });
-        }
-      }
-
-      // Immediate visual zoom via GPU-scaled canvas CSS dimensions
-      setScale(nextScale);
+      // Interruptible RAF smoothing updates layout without starting PDF.js rasterization.
+      animateToScale(nextScale);
 
       // Keep the last crisp canvas untouched until the zoom gesture has settled.
+      zoomCommitPendingRef.current = false;
       if (zoomRenderTimerRef.current) {
         clearTimeout(zoomRenderTimerRef.current);
       }
@@ -1029,15 +1115,15 @@ export const PdfReader: React.FC<PdfReaderProps> = ({ book, onClose }) => {
         setPdfDefaultScale(nextScale);
       }, ZOOM_PERSIST_DEBOUNCE_MS);
     },
-    [applyPanX, commitZoomRender, setPdfDefaultScale]
+    [animateToScale, commitZoomRender, setPdfDefaultScale]
   );
 
   const handleZoomIn = useCallback(() => {
-    applyZoomScale(scaleRef.current + PDF_SCALE_STEP);
+    applyZoomScale(targetScaleRef.current + PDF_SCALE_STEP);
   }, [applyZoomScale]);
 
   const handleZoomOut = useCallback(() => {
-    applyZoomScale(scaleRef.current - PDF_SCALE_STEP);
+    applyZoomScale(targetScaleRef.current - PDF_SCALE_STEP);
   }, [applyZoomScale]);
 
   const handleZoomReset = useCallback(() => {
@@ -1199,9 +1285,9 @@ export const PdfReader: React.FC<PdfReaderProps> = ({ book, onClose }) => {
             }
           : undefined;
         if (e.deltaY < 0) {
-          applyZoomScale(scaleRef.current + PDF_SCALE_STEP, focal);
+          applyZoomScale(targetScaleRef.current + PDF_SCALE_STEP, focal);
         } else if (e.deltaY > 0) {
-          applyZoomScale(scaleRef.current - PDF_SCALE_STEP, focal);
+          applyZoomScale(targetScaleRef.current - PDF_SCALE_STEP, focal);
         }
         return;
       }
@@ -1686,7 +1772,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({ book, onClose }) => {
                   shape="circle"
                   icon={<ZoomOutOutlined />}
                   onClick={handleZoomOut}
-                  disabled={scale <= PDF_SCALE_MIN}
+                  disabled={targetScale <= PDF_SCALE_MIN}
                   aria-label={t('reader.zoomOut')}
                 />
                 <Text
@@ -1695,7 +1781,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({ book, onClose }) => {
                   style={{ fontSize: 12, minWidth: 42, textAlign: 'center', cursor: 'pointer' }}
                   onClick={() => setControlWidgetMode('full')}
                 >
-                  {Math.round(scale * 100)}%
+                  {Math.round(targetScale * 100)}%
                 </Text>
                 <Button
                   type="text"
@@ -1703,7 +1789,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({ book, onClose }) => {
                   shape="circle"
                   icon={<ZoomInOutlined />}
                   onClick={handleZoomIn}
-                  disabled={scale >= PDF_SCALE_MAX}
+                  disabled={targetScale >= PDF_SCALE_MAX}
                   aria-label={t('reader.zoomIn')}
                 />
               </Space>
@@ -1856,18 +1942,18 @@ export const PdfReader: React.FC<PdfReaderProps> = ({ book, onClose }) => {
                         shape="circle"
                         icon={<ZoomOutOutlined />}
                         onClick={handleZoomOut}
-                        disabled={scale <= PDF_SCALE_MIN}
+                        disabled={targetScale <= PDF_SCALE_MIN}
                         aria-label={t('reader.zoomOut')}
                       />
                       <Text strong className="tabular-nums" style={{ minWidth: 44, textAlign: 'center', fontSize: 12 }}>
-                        {Math.round(scale * 100)}%
+                        {Math.round(targetScale * 100)}%
                       </Text>
                       <Button
                         size="small"
                         shape="circle"
                         icon={<ZoomInOutlined />}
                         onClick={handleZoomIn}
-                        disabled={scale >= PDF_SCALE_MAX}
+                        disabled={targetScale >= PDF_SCALE_MAX}
                         aria-label={t('reader.zoomIn')}
                       />
                     </Space>
@@ -1882,7 +1968,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({ book, onClose }) => {
                       {t('reader.fitWidth')}
                     </Button>
                     {ZOOM_PRESETS.map((preset) => {
-                      const isCurrent = Math.abs(scale - preset) < 0.02;
+                      const isCurrent = Math.abs(targetScale - preset) < 0.02;
                       return (
                         <Button
                           key={preset}
