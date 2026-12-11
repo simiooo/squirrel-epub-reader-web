@@ -101,6 +101,11 @@
     "fitWidth": "Fit Width",
     "fullscreen": "Fullscreen",
     "exitFullscreen": "Exit Fullscreen",
+    "modeCollapsed": "Collapse to orb",
+    "modeMinimal": "Minimal pill",
+    "modeFull": "Full panel",
+    "dragToMove": "Drag to reposition",
+    "resetWidgetPositions": "Reset floating positions",
     "loadingPage": "Loading page {{page}}...",
     "pageRenderFailed": "Failed to render page {{page}}"
   },

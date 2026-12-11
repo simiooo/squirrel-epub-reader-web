@@ -11,7 +11,7 @@ interface GestureIndicatorProps {
 export const GestureIndicator: React.FC<GestureIndicatorProps> = ({ onClick }) => {
   const { t } = useTranslation();
   const { token } = theme.useToken();
-  
+
   const enabled = useGestureStore((state) => state.settings.enabled);
   const gestureState = useGestureStore((state) => state.runtime.state);
   const isInitializing = useGestureStore((state) => state.runtime.isInitializing);
@@ -43,8 +43,8 @@ export const GestureIndicator: React.FC<GestureIndicatorProps> = ({ onClick }) =
   };
 
   const getStatusText = () => {
-    if (!enabled) return t('gesture.off') || '手势关闭';
-    if (isInitializing) return t('gesture.initializing') || '初始化中...';
+    if (!enabled) return t('gesture.off') || '关闭';
+    if (isInitializing) return t('gesture.initializing') || '...';
     if (error) return t('gesture.error') || '错误';
     switch (gestureState) {
       case 'tracking':
@@ -54,7 +54,7 @@ export const GestureIndicator: React.FC<GestureIndicatorProps> = ({ onClick }) =
       case 'scroll':
         return '✌️';
       default:
-        return t('gesture.off') || '手势关闭';
+        return t('gesture.on') || '开启';
     }
   };
 
@@ -62,32 +62,33 @@ export const GestureIndicator: React.FC<GestureIndicatorProps> = ({ onClick }) =
 
   return (
     <Tooltip title={`${t('gesture.title')} - ${t('gesture.clickToToggle')}`}>
-      <div
+      <button
+        type="button"
         onClick={handleClick}
+        aria-label={t('gesture.title')}
+        className="gesture-indicator-pill"
         style={{
           display: 'inline-flex',
           alignItems: 'center',
-          gap: 4,
-          padding: '4px 8px',
-          borderRadius: 4,
+          gap: 5,
+          height: 28,
+          padding: '0 10px',
+          borderRadius: 999,
           backgroundColor: token.colorFillTertiary,
           cursor: 'pointer',
-          transition: 'background-color 0.2s',
-          border: enabled ? `1px solid ${token.colorPrimary}` : '1px solid transparent',
-        }}
-        onMouseEnter={(e) => {
-          e.currentTarget.style.backgroundColor = token.colorFillSecondary;
-        }}
-        onMouseLeave={(e) => {
-          e.currentTarget.style.backgroundColor = token.colorFillTertiary;
+          transition: 'background-color 0.2s ease, border-color 0.2s ease',
+          border: enabled ? `1px solid ${token.colorPrimary}` : `1px solid ${token.colorBorderSecondary}`,
+          fontSize: token.fontSizeSM,
+          lineHeight: 1,
+          color: textColor,
         }}
       >
         <Badge status={getStatusColor()} />
-        <MobileOutlined style={{ color: textColor }} />
-        <span style={{ fontSize: 12, color: textColor }}>
+        <MobileOutlined style={{ fontSize: token.fontSizeSM, color: textColor }} />
+        <span style={{ fontSize: token.fontSizeSM, fontWeight: 500, color: textColor }}>
           {getStatusText()}
         </span>
-      </div>
+      </button>
     </Tooltip>
   );
 };

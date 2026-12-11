@@ -100,8 +100,8 @@ export const ReaderErrorDisplay: React.FC<ReaderErrorDisplayProps> = ({
                   style={{
                     backgroundColor: token.colorBgContainer,
                     border: `1px solid ${token.colorBorderSecondary}`,
-                    borderRadius: token.borderRadius,
-                    padding: token.padding,
+                    borderRadius: token.borderRadiusLG,
+                    padding: 16,
                   }}
                 >
                   <div
@@ -109,10 +109,10 @@ export const ReaderErrorDisplay: React.FC<ReaderErrorDisplayProps> = ({
                       display: 'flex',
                       justifyContent: 'space-between',
                       alignItems: 'center',
-                      marginBottom: token.marginSM,
+                      marginBottom: 10,
                     }}
                   >
-                    <Text strong style={{ fontSize: token.fontSizeSM }}>
+                    <Text strong style={{ fontSize: 13 }}>
                       {t('errors.diagnosticSummary')}
                     </Text>
                     <Button
@@ -127,14 +127,15 @@ export const ReaderErrorDisplay: React.FC<ReaderErrorDisplayProps> = ({
                     style={{
                       margin: 0,
                       fontFamily: token.fontFamilyCode,
-                      fontSize: token.fontSizeSM,
+                      fontSize: 12,
+                      lineHeight: 1.6,
                       whiteSpace: 'pre-wrap',
                       wordBreak: 'break-word',
                       maxHeight: 280,
                       overflow: 'auto',
                       backgroundColor: token.colorFillAlter,
-                      padding: token.paddingSM,
-                      borderRadius: token.borderRadiusSM,
+                      padding: '10px 12px',
+                      borderRadius: token.borderRadius,
                     }}
                   >
                     {diagnosticReport}

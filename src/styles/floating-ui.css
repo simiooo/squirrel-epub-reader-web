@@ -1,101 +1,177 @@
-/* Floating glass surfaces and interactive dock controls */
+/* Floating glass surfaces, draggable 3-mode reader widgets, and bookshelf chrome */
+/* All visual tokens reference Ant Design native `--antd-*` CSS variables */
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
 
 .floating-surface {
   backdrop-filter: blur(18px) saturate(1.4);
   -webkit-backdrop-filter: blur(18px) saturate(1.4);
-  box-shadow:
-    0 10px 30px rgba(62, 39, 35, 0.1),
-    0 2px 6px rgba(62, 39, 35, 0.05);
+  box-shadow: var(--antd-box-shadow-secondary, 0 8px 24px rgba(62, 39, 35, 0.12));
 }
 
 .floating-surface-dark {
   backdrop-filter: blur(18px) saturate(1.3);
   -webkit-backdrop-filter: blur(18px) saturate(1.3);
   box-shadow:
-    0 12px 34px rgba(0, 0, 0, 0.42),
-    0 2px 8px rgba(0, 0, 0, 0.25);
+    0 12px 32px rgba(0, 0, 0, 0.45),
+    0 2px 8px rgba(0, 0, 0, 0.28);
 }
 
-/* Floating top glass capsule in readers */
-.reader-floating-topbar {
-  position: fixed;
-  top: 14px;
-  left: 50%;
-  transform: translateX(-50%);
-  width: min(760px, calc(100vw - 32px));
-  height: 48px;
-  padding: 0 12px;
+/* Draggable 3-mode floating widget shell */
+.floating-widget-shell {
+  transition: opacity 0.22s ease, box-shadow 0.2s ease, border-radius 0.2s ease;
+  user-select: none;
+  will-change: transform;
+}
+
+.floating-widget-shell.is-quiet {
+  opacity: 0.42;
+}
+
+.floating-widget-shell.is-quiet:hover,
+.floating-widget-shell.is-quiet:focus-within {
+  opacity: 1;
+}
+
+.floating-widget-shell.is-dragging {
+  opacity: 1;
+  transition: none;
+  box-shadow:
+    0 16px 40px rgba(0, 0, 0, 0.18),
+    0 0 0 2px var(--antd-color-primary, #D4884A);
+}
+
+/* Mode 1: Collapsed circular orb */
+.floating-orb-btn {
+  width: 40px;
+  height: 40px;
+  border: none;
   border-radius: 999px;
+  background: transparent;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  position: relative;
+  cursor: inherit;
+  padding: 0;
+}
+
+.floating-orb-btn.floating-orb-progress {
+  width: 44px;
+  height: 44px;
+}
+
+.floating-orb-label {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
+  pointer-events: none;
+}
+
+/* Mode 2: Minimal floating glass pill */
+.floating-minimal-pill {
+  height: 40px;
+  padding: 0 8px 0 6px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: calc(100vw - 32px);
+}
+
+/* Mode 3a: Full floating TOC card */
+.floating-toc-card {
+  width: min(312px, calc(100vw - 32px));
+  height: min(540px, calc(100vh - 96px));
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.floating-toc-card .ant-tree {
+  font-size: 13px;
+}
+
+.floating-toc-card .ant-tree .ant-tree-node-content-wrapper {
+  border-radius: 8px;
+  padding: 2px 6px;
+  line-height: 24px;
+}
+
+/* Mode 3b: Full floating control card */
+.floating-control-card {
+  width: min(372px, calc(100vw - 32px));
+  max-height: calc(100vh - 48px);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.floating-card-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  z-index: 120;
-  transition: opacity 0.24s ease, transform 0.24s ease;
+  padding: 10px 12px;
+  flex-shrink: 0;
 }
 
-.reader-floating-topbar.is-hidden {
-  opacity: 0;
-  transform: translate(-50%, -18px);
-  pointer-events: none;
-}
-
-/* Subtle top hover zone to reveal floating top bar */
-.reader-top-hover-zone {
-  position: fixed;
-  top: 0;
-  left: 0;
-  right: 0;
-  height: 20px;
-  z-index: 115;
-}
-
-/* Floating bottom interactive dock */
-.reader-floating-dock {
-  position: fixed;
-  bottom: 18px;
-  left: 50%;
-  transform: translateX(-50%);
-  max-width: calc(100vw - 24px);
-  padding: 6px 12px;
-  border-radius: 999px;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  z-index: 120;
-  transition: opacity 0.24s ease, transform 0.24s ease, box-shadow 0.24s ease;
-}
-
-.reader-floating-dock.is-quiet {
-  opacity: 0.32;
-}
-
-.reader-floating-dock.is-quiet:hover,
-.reader-floating-dock.is-quiet:focus-within {
-  opacity: 1;
-}
-
-/* Floating overlay TOC panel */
-.reader-floating-toc {
-  position: fixed;
-  top: 14px;
-  left: 14px;
-  bottom: 14px;
-  width: min(320px, calc(100vw - 28px));
-  border-radius: 16px;
-  overflow: hidden;
+.floating-card-body {
+  padding: 12px 14px 14px;
   display: flex;
   flex-direction: column;
-  z-index: 140;
+  gap: 12px;
+  overflow-y: auto;
 }
 
-.reader-toc-scrim {
-  position: fixed;
-  inset: 0;
-  background: rgba(24, 18, 14, 0.22);
-  backdrop-filter: blur(2px);
-  -webkit-backdrop-filter: blur(2px);
-  z-index: 135;
+.floating-section-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+/* Tactile drag grip */
+.floating-drag-grip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 24px;
+  flex-shrink: 0;
+  border-radius: 6px;
+  transition: color 0.16s ease, background-color 0.16s ease;
+}
+
+.floating-drag-grip:hover {
+  color: var(--antd-color-text-secondary, #6D5D4D);
+  background-color: var(--antd-color-fill-tertiary, rgba(0, 0, 0, 0.04));
+}
+
+/* Compact pill InputNumber inside PDF widgets */
+.dock-page-input.ant-input-number {
+  width: 52px;
+  height: 28px;
+  border-radius: 999px;
+}
+
+.dock-page-input .ant-input-number-input {
+  height: 26px;
+  padding: 0 6px;
+  text-align: center;
+  font-size: 13px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.gesture-indicator-pill:hover {
+  background-color: var(--antd-color-fill-secondary, rgba(0, 0, 0, 0.06)) !important;
 }
 
 /* Sticky floating bookshelf header */
@@ -105,13 +181,14 @@
   z-index: 90;
   margin: 12px auto 0;
   width: min(1552px, calc(100% - 32px));
-  padding: 10px 18px;
-  border-radius: 16px;
-  background: rgba(255, 252, 247, 0.86);
-  border: 1px solid rgba(224, 214, 200, 0.78);
+  min-height: 56px;
+  padding: 10px 14px;
+  border-radius: var(--antd-border-radius-outer, 16px);
+  background: rgba(255, 252, 247, 0.88);
+  border: 1px solid var(--antd-color-border, #E0D6C8);
   backdrop-filter: blur(18px) saturate(1.4);
   -webkit-backdrop-filter: blur(18px) saturate(1.4);
-  box-shadow: 0 6px 24px rgba(62, 39, 35, 0.07);
+  box-shadow: var(--antd-box-shadow, 0 6px 22px rgba(62, 39, 35, 0.06));
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -134,93 +211,63 @@
 }
 
 .bookshelf-drop-card {
-  width: min(520px, 100%);
-  padding: 48px 32px;
-  border-radius: 24px;
-  border: 2px dashed #D4884A;
-  background: rgba(255, 255, 255, 0.92);
-  box-shadow: 0 20px 50px rgba(62, 39, 35, 0.14);
+  width: min(480px, 100%);
+  padding: 44px 32px;
+  border-radius: 20px;
+  border: 2px dashed var(--antd-color-primary, #D4884A);
+  background: var(--antd-color-bg-container, #FFFFFF);
+  box-shadow: var(--antd-box-shadow-secondary, 0 20px 48px rgba(62, 39, 35, 0.14));
   text-align: center;
 }
 
-/* Theme swatch buttons */
+/* Theme swatch cards */
 .theme-swatch-btn {
-  width: 36px;
   height: 36px;
-  border-radius: 999px;
-  border: 2px solid transparent;
+  border-radius: var(--antd-border-radius, 10px);
+  border: 1.5px solid transparent;
   cursor: pointer;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  transition: transform 0.18s ease, border-color 0.18s ease, box-shadow 0.18s ease;
-  padding: 0;
+  gap: 4px;
+  font-size: 12px;
+  font-weight: 500;
+  transition: transform 0.16s ease, border-color 0.16s ease, box-shadow 0.16s ease;
+  padding: 0 8px;
 }
 
 .theme-swatch-btn:hover {
-  transform: scale(1.08);
+  transform: translateY(-1px);
 }
 
 .theme-swatch-btn.is-active {
-  border-color: #D4884A;
-  box-shadow: 0 0 0 3px rgba(212, 136, 74, 0.22);
+  border-color: var(--antd-color-primary, #D4884A);
+  box-shadow: 0 0 0 2px rgba(212, 136, 74, 0.24);
 }
 
-/* Dark theme adjustments inside EPUB reader */
-.reader-theme-dark .chapter-content pre {
-  background-color: #25221E;
-  border-color: #3C3631;
-}
-
-.reader-theme-dark .chapter-content code,
-.reader-theme-dark .chapter-content tt {
-  background-color: rgba(255, 248, 240, 0.09);
-  color: #F0E7DB;
-}
-
+/* Subtle image dimming in dark EPUB mode */
 .reader-theme-dark .chapter-content img {
   filter: brightness(0.92);
 }
 
-.reader-theme-dark .ant-tree,
-.reader-theme-dark .ant-tree .ant-tree-treenode {
-  background: transparent;
-  color: #E6DFD5;
-}
-
-.reader-theme-dark .ant-tree .ant-tree-node-content-wrapper:hover {
-  background: rgba(255, 248, 240, 0.08);
-}
-
-.reader-theme-dark .ant-tree .ant-tree-node-content-wrapper.ant-tree-node-selected {
-  background: rgba(212, 136, 74, 0.22);
-}
-
 @media (prefers-reduced-motion: reduce) {
-  .reader-floating-topbar,
-  .reader-floating-dock,
+  .floating-widget-shell,
   .theme-swatch-btn {
     transition: none;
   }
 }
 
 @media (max-width: 768px) {
-  .reader-floating-topbar {
-    top: 8px;
-    width: calc(100vw - 16px);
-    height: 44px;
-    padding: 0 8px;
-  }
-
-  .reader-floating-dock {
-    bottom: 12px;
-    padding: 4px 10px;
-    gap: 4px;
+  .floating-minimal-pill {
+    height: 38px;
+    padding: 0 6px 0 4px;
+    gap: 3px;
   }
 
   .bookshelf-floating-header {
     top: 8px;
     width: calc(100% - 16px);
-    padding: 10px 12px;
+    padding: 8px 10px;
+    border-radius: var(--antd-border-radius-lg, 14px);
   }
 }

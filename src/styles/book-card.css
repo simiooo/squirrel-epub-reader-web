@@ -1,20 +1,28 @@
-/* 书籍卡片样式 - 极简大色块风格 */
+/* 书籍卡片样式 - 统一圆角 (14px 卡片 / 8px 内部按钮与角标) 与清晰字号层级 */
 
 .book-card {
   position: relative;
   overflow: hidden;
-  border-radius: 12px;
+  border-radius: 14px;
   background: var(--antd-color-bg-container, #fff);
-  box-shadow: 0 2px 12px rgba(62, 39, 35, 0.06);
-  transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+  box-shadow: 0 2px 10px rgba(62, 39, 35, 0.06);
+  transition: transform 0.26s cubic-bezier(0.4, 0, 0.2, 1), box-shadow 0.26s cubic-bezier(0.4, 0, 0.2, 1);
   width: 100%;
-  max-width: 200px;
+  max-width: 204px;
   margin: 0 auto;
 }
 
-.book-card:hover {
-  box-shadow: 0 12px 32px rgba(62, 39, 35, 0.12);
-  transform: translateY(-6px);
+.book-card:hover,
+.book-card:focus-visible {
+  box-shadow: 0 12px 28px rgba(62, 39, 35, 0.13);
+  transform: translateY(-4px);
+  outline: none;
+}
+
+.book-card:focus-visible {
+  box-shadow:
+    0 0 0 2px #D4884A,
+    0 12px 28px rgba(62, 39, 35, 0.13);
 }
 
 .book-card-cover {
@@ -29,103 +37,120 @@
   width: 100%;
   height: 100%;
   object-fit: cover;
-  transition: transform 0.4s cubic-bezier(0.4, 0, 0.2, 1);
+  transition: transform 0.36s cubic-bezier(0.4, 0, 0.2, 1);
 }
 
 .book-card:hover .book-card-cover img {
-  transform: scale(1.08);
+  transform: scale(1.06);
 }
 
 /* 悬浮遮罩层 */
 .book-card-overlay {
   position: absolute;
   inset: 0;
-  background: linear-gradient(to top, rgba(62, 39, 35, 0.95) 0%, rgba(62, 39, 35, 0.7) 40%, transparent 100%);
-  padding: 20px 16px 16px;
+  background: linear-gradient(
+    to top,
+    rgba(42, 26, 22, 0.94) 0%,
+    rgba(42, 26, 22, 0.72) 48%,
+    rgba(42, 26, 22, 0.12) 100%
+  );
+  padding: 16px 14px 14px;
   opacity: 0;
-  transition: opacity 0.3s ease;
+  transition: opacity 0.24s ease;
   display: flex;
   flex-direction: column;
   justify-content: flex-end;
 }
 
-.book-card:hover .book-card-overlay {
+.book-card:hover .book-card-overlay,
+.book-card:focus-within .book-card-overlay {
   opacity: 1;
 }
 
 .book-card-info {
-  color: white;
+  color: #fff;
 }
 
 .book-card-title {
-  font-size: 15px;
+  font-size: 14px;
   font-weight: 600;
-  color: white;
-  margin-bottom: 6px;
+  color: #fff;
+  margin-bottom: 4px;
+  line-height: 1.38;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  line-height: 1.4;
-  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.2);
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.25);
 }
 
 .book-card-author {
-  font-size: 13px;
-  color: rgba(255, 255, 255, 0.85);
+  font-size: 12px;
+  color: rgba(255, 255, 255, 0.82);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  margin-bottom: 8px;
+  margin-bottom: 6px;
 }
 
 .book-card-meta {
-  font-size: 12px;
-  color: rgba(255, 255, 255, 0.7);
+  font-size: 11px;
+  color: rgba(255, 255, 255, 0.68);
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
+  font-variant-numeric: tabular-nums;
 }
 
-/* 操作按钮区域 */
+/* 操作按钮区域 (统一 28px 高度 / 8px 圆角 / 12px 字号) */
 .book-card-actions {
   display: flex;
-  gap: 8px;
-  margin-top: 12px;
+  gap: 6px;
+  margin-top: 10px;
   opacity: 0;
-  transform: translateY(12px);
-  transition: all 0.3s ease 0.05s;
+  transform: translateY(8px);
+  transition: opacity 0.22s ease 0.04s, transform 0.22s ease 0.04s;
 }
 
-.book-card:hover .book-card-actions {
+.book-card:hover .book-card-actions,
+.book-card:focus-within .book-card-actions {
   opacity: 1;
   transform: translateY(0);
 }
 
 .book-card-actions .ant-btn {
-  background: rgba(255, 255, 255, 0.2) !important;
-  border: 1px solid rgba(255, 255, 255, 0.3) !important;
-  color: white !important;
+  height: 28px !important;
+  padding: 0 9px !important;
+  font-size: 12px !important;
+  background: rgba(255, 255, 255, 0.18) !important;
+  border: 1px solid rgba(255, 255, 255, 0.28) !important;
+  color: #fff !important;
   backdrop-filter: blur(8px);
   border-radius: 8px !important;
   font-weight: 500 !important;
-  max-width: 90px;
+  max-width: 88px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
+.book-card-actions .ant-btn-icon-only {
+  width: 28px !important;
+  padding: 0 !important;
+}
+
 .book-card-actions .ant-btn:hover {
-  background: rgba(255, 255, 255, 0.35) !important;
-  border-color: rgba(255, 255, 255, 0.5) !important;
+  background: rgba(255, 255, 255, 0.32) !important;
+  border-color: rgba(255, 255, 255, 0.48) !important;
 }
 
 .book-card-actions .ant-btn-dangerous {
-  background: rgba(194, 93, 93, 0.4) !important;
-  border-color: rgba(194, 93, 93, 0.5) !important;
+  background: rgba(194, 93, 93, 0.42) !important;
+  border-color: rgba(194, 93, 93, 0.54) !important;
 }
 
 .book-card-actions .ant-btn-dangerous:hover {
-  background: rgba(194, 93, 93, 0.6) !important;
+  background: rgba(194, 93, 93, 0.64) !important;
 }
 
 /* 无封面时的占位样式 */
@@ -133,41 +158,48 @@
   position: relative;
   width: 100%;
   aspect-ratio: 2 / 3;
+  padding: 18px 14px;
   background: linear-gradient(145deg, #D4884A 0%, #C07A3E 50%, #A86830 100%);
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
+  text-align: center;
 }
 
 .book-card-no-cover .anticon {
-  font-size: 56px;
-  color: rgba(255, 255, 255, 0.5);
-  margin-bottom: 12px;
+  font-size: 44px;
+  color: rgba(255, 255, 255, 0.56);
+  margin-bottom: 10px;
 }
 
 .book-card-no-cover span {
   font-size: 13px;
-  color: rgba(255, 255, 255, 0.6);
+  line-height: 1.4;
+  color: rgba(255, 255, 255, 0.86);
   font-weight: 500;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
 }
 
 /* 进度条样式 */
 .book-card-progress {
   position: absolute;
-  top: 10px;
+  top: 8px;
   left: 10px;
   right: 10px;
   z-index: 2;
 }
 
 .book-card-progress .ant-progress-bg {
-  background: rgba(255, 255, 255, 0.9) !important;
+  background: rgba(255, 255, 255, 0.92) !important;
   height: 4px !important;
 }
 
 .book-card-progress .ant-progress-inner {
-  background: rgba(255, 255, 255, 0.2) !important;
+  background: rgba(255, 255, 255, 0.22) !important;
 }
 
 /* 状态标签 */
@@ -187,9 +219,9 @@
   border-radius: 6px;
   font-size: 10px;
   font-weight: 700;
-  letter-spacing: 0.04em;
+  letter-spacing: 0.05em;
   color: #fff;
-  background: rgba(34, 24, 18, 0.62);
+  background: rgba(34, 24, 18, 0.64);
   backdrop-filter: blur(8px);
   -webkit-backdrop-filter: blur(8px);
   transition: opacity 0.2s ease;
@@ -200,30 +232,25 @@
   opacity: 0;
 }
 
-.book-card:focus-within .book-card-overlay,
-.book-card:focus-within .book-card-actions {
-  opacity: 1;
-  transform: translateY(0);
-}
-
-/* 简洁模式 - 默认只显示封面 */
+/* 简洁模式 */
 .book-card-compact .book-card-overlay {
   opacity: 0;
 }
 
-.book-card-compact:hover .book-card-overlay {
+.book-card-compact:hover .book-card-overlay,
+.book-card-compact:focus-within .book-card-overlay {
   opacity: 1;
 }
 
 /* ==================== 手势识别支持 ==================== */
 
 .book-card.gesture-hover {
-  box-shadow: 0 12px 32px rgba(62, 39, 35, 0.12);
-  transform: translateY(-6px);
+  box-shadow: 0 12px 28px rgba(62, 39, 35, 0.13);
+  transform: translateY(-4px);
 }
 
 .book-card.gesture-hover .book-card-cover img {
-  transform: scale(1.08);
+  transform: scale(1.06);
 }
 
 .book-card.gesture-hover .book-card-overlay {
@@ -237,13 +264,13 @@
 
 .book-card-actions .ant-btn.gesture-button-hover,
 .book-card-actions .ant-btn.gesture-hover {
-  background: rgba(255, 255, 255, 0.35) !important;
-  transform: scale(1.05);
+  background: rgba(255, 255, 255, 0.32) !important;
+  transform: scale(1.04);
 }
 
 .book-card-actions .ant-btn-dangerous.gesture-button-hover,
 .book-card-actions .ant-btn-dangerous.gesture-hover {
-  background: rgba(194, 93, 93, 0.6) !important;
+  background: rgba(194, 93, 93, 0.64) !important;
 }
 
 .book-card-actions .ant-btn.gesture-clicked {
@@ -251,9 +278,9 @@
 }
 
 @keyframes gesture-click-feedback {
-  0% { transform: scale(1.05); }
+  0% { transform: scale(1.04); }
   50% { transform: scale(0.95); }
-  100% { transform: scale(1.05); }
+  100% { transform: scale(1.04); }
 }
 
 .gesture-cursor.pinching {
@@ -262,8 +289,4 @@
 
 .book-card [data-gesture-clickable] {
   cursor: pointer;
-}
-
-.book-card.gesture-hover .book-card-actions .ant-btn {
-  transition: all 0.2s ease;
 }

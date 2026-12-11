@@ -253,30 +253,30 @@ export const HomePage: React.FC = () => {
         )}
       </AnimatePresence>
 
-      {/* Compact Sticky Floating Glass Header */}
+      {/* Compact Sticky Floating Glass Header — all controls unified at 36px height & 10px radius */}
       <header className="bookshelf-floating-header">
         <Space size={10} align="center">
-          <BookOutlined style={{ fontSize: 20, color: token.colorPrimary }} />
-          <Title level={4} style={{ margin: 0, lineHeight: 1.2 }}>
+          <BookOutlined style={{ fontSize: 18, color: token.colorPrimary }} />
+          <Title level={4} style={{ margin: 0, fontSize: 16, lineHeight: 1.25 }}>
             {t('nav.myBookshelf')}
           </Title>
           {localBookCount > 0 && (
-            <Tag style={{ margin: 0, borderRadius: 999 }}>{localBookCount}</Tag>
+            <Tag className="tabular-nums" style={{ margin: 0, borderRadius: token.borderRadiusSM, fontSize: 12 }}>
+              {localBookCount}
+            </Tag>
           )}
         </Space>
 
-        <Space size={10} wrap style={{ flex: 1, justifyContent: 'center', maxWidth: 520 }}>
+        <Space size={10} wrap style={{ flex: 1, justifyContent: 'center', maxWidth: 500 }}>
           <Input
             allowClear
             prefix={<SearchOutlined style={{ color: token.colorTextTertiary }} />}
             placeholder={t('book.searchPlaceholder')}
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            style={{ width: 220, borderRadius: 999 }}
-            size="middle"
+            style={{ width: 224 }}
           />
           <Segmented
-            size="middle"
             value={formatFilter}
             onChange={(val) => setFormatFilter(val as 'all' | 'epub' | 'pdf')}
             options={[
@@ -287,7 +287,7 @@ export const HomePage: React.FC = () => {
           />
         </Space>
 
-        <Space size={6}>
+        <Space size={8} align="center">
           <LanguageSwitcher />
           <SettingsButton onCloudSyncComplete={handleSyncComplete} />
           <BookImport ref={bookImportRef} onImport={handleImport} />

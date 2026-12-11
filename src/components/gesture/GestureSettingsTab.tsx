@@ -21,8 +21,8 @@ export const GestureSettingsTab: React.FC = () => {
   };
 
   return (
-    <Card size="small" style={{ marginTop: 16 }}>
-      <Space direction="vertical" style={{ width: '100%' }} size="middle">
+    <Card size="small" style={{ borderRadius: token.borderRadiusLG }}>
+      <Space direction="vertical" style={{ width: '100%' }} size={16}>
         <div
           style={{
             display: 'flex',
@@ -30,7 +30,9 @@ export const GestureSettingsTab: React.FC = () => {
             alignItems: 'center',
           }}
         >
-          <Text>{t('gesture.enable')}</Text>
+          <Text strong style={{ fontSize: 14 }}>
+            {t('gesture.enable')}
+          </Text>
           <Switch
             checked={enabled}
             onChange={(checked) => updateSettings({ enabled: checked })}
@@ -38,9 +40,14 @@ export const GestureSettingsTab: React.FC = () => {
         </div>
 
         <div>
-          <Text type="secondary" style={{ marginBottom: 8, display: 'block' }}>
-            {t('gesture.sensitivity')}
-          </Text>
+          <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 4 }}>
+            <Text type="secondary" style={{ fontSize: 12 }}>
+              {t('gesture.sensitivity')}
+            </Text>
+            <Text strong className="tabular-nums" style={{ fontSize: 13 }}>
+              {sensitivity.toFixed(1)}x
+            </Text>
+          </div>
           <Slider
             min={0.5}
             max={1.5}
@@ -49,22 +56,10 @@ export const GestureSettingsTab: React.FC = () => {
             onChange={(value) => updateSettings({ sensitivity: value })}
             disabled={!enabled}
           />
-          <div
-            style={{
-              display: 'flex',
-              justifyContent: 'space-between',
-              color: token.colorTextTertiary,
-              fontSize: 12,
-            }}
-          >
-            <span>0.5</span>
-            <span>{sensitivity.toFixed(1)}x</span>
-            <span>1.5</span>
-          </div>
         </div>
 
         <div>
-          <Text type="secondary" style={{ marginBottom: 8, display: 'block' }}>
+          <Text type="secondary" style={{ fontSize: 12, marginBottom: 6, display: 'block' }}>
             {t('gesture.scrollSpeed')}
           </Text>
           <Slider
@@ -78,25 +73,32 @@ export const GestureSettingsTab: React.FC = () => {
         </div>
 
         <div>
-          <Text type="secondary" style={{ marginBottom: 8, display: 'block' }}>
+          <Text type="secondary" style={{ fontSize: 12, marginBottom: 8, display: 'block' }}>
             {t('gesture.instructions')}
           </Text>
-          <Card size="small" style={{ background: token.colorFillTertiary }}>
-            <Space direction="vertical" size="small">
-              <Text>
+          <div
+            style={{
+              background: token.colorFillAlter,
+              border: `1px solid ${token.colorBorderSecondary}`,
+              borderRadius: token.borderRadius,
+              padding: '12px 14px',
+            }}
+          >
+            <Space direction="vertical" size={6}>
+              <Text style={{ fontSize: 13 }}>
                 <span style={{ marginRight: 8 }}>🖐️</span>
                 {t('gesture.openPalm')}
               </Text>
-              <Text>
+              <Text style={{ fontSize: 13 }}>
                 <span style={{ marginRight: 8 }}>🤏</span>
                 {t('gesture.pinch')}
               </Text>
-              <Text>
+              <Text style={{ fontSize: 13 }}>
                 <span style={{ marginRight: 8 }}>✊</span>
                 {t('gesture.fist')}
               </Text>
             </Space>
-          </Card>
+          </div>
         </div>
       </Space>
     </Card>

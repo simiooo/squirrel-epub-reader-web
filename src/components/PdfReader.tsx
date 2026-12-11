@@ -7,7 +7,6 @@ import {
   Slider,
   Spin,
   Tooltip,
-  Popover,
   Input,
   InputNumber,
   Divider,
@@ -19,21 +18,22 @@ import type { TreeDataNode } from 'antd';
 import {
   HomeOutlined,
   MenuOutlined,
-  CloseOutlined,
   ZoomInOutlined,
   ZoomOutOutlined,
   FullscreenOutlined,
   FullscreenExitOutlined,
   SearchOutlined,
-  PushpinOutlined,
-  PushpinFilled,
   ColumnWidthOutlined,
+  LeftOutlined,
+  RightOutlined,
+  AimOutlined,
+  BookOutlined,
 } from '@ant-design/icons';
-import { AnimatePresence, motion } from 'framer-motion';
 import { VList, type VListHandle } from 'virtua';
 import { createPdfParser, type PdfParser } from '../utils/pdfParser';
 import { PdfPageCacheManager } from '../utils/pdfPageCache';
 import { PdfPage, type PdfDocumentSource } from './PdfPage';
+import { FloatingWidget, FloatingDragGrip } from './FloatingWidget';
 import { ReaderErrorDisplay } from './ReaderErrorDisplay';
 import { BookLoadError, normalizeBookError } from '../utils/bookErrors';
 import {
@@ -51,7 +51,7 @@ import { saveProgress, getProgress } from '../db';
 import type { ParsedPdf, PdfOutlineItem, PdfViewport } from '../types/pdf';
 import type { Book, ReadingProgress } from '../types';
 
-const { Text, Title } = Typography;
+const { Text } = Typography;
 const { useToken } = theme;
 
 interface PdfReaderProps {
@@ -70,9 +70,9 @@ interface PdfPositionAnchor {
 }
 
 const PAGE_GAP = 16;
-const LIST_TOP_PADDING = 74;
+const LIST_TOP_PADDING = 28;
 const EAGER_VIEWPORT_BATCH_SIZE = 24;
-const ZOOM_PRESETS = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 3.0];
+const ZOOM_PRESETS = [0.75, 1.0, 1.25, 1.5, 2.0];
 
 function computeScrollOffsetForAnchor(
   pageInfos: PageInfo[],
@@ -150,13 +150,13 @@ export const PdfReader: React.FC<PdfReaderProps> = ({ book, onClose }) => {
   const { t } = useTranslation();
   const { token } = useToken();
 
-  const tocVisible = useReaderSettingsStore((state) => state.settings.tocVisible);
-  const tocPinned = useReaderSettingsStore((state) => state.settings.tocPinned);
-  const setTocVisible = useReaderSettingsStore((state) => state.setTocVisible);
-  const toggleTocVisible = useReaderSettingsStore((state) => state.toggleTocVisible);
-  const setTocPinned = useReaderSettingsStore((state) => state.setTocPinned);
-  const pdfDefaultScale = useReaderSettingsStore((state) => state.settings.pdfDefaultScale);
+  const readerSettings = useReaderSettingsStore((state) => state.settings);
   const setPdfDefaultScale = useReaderSettingsStore((state) => state.setPdfDefaultScale);
+  const setTocWidgetMode = useReaderSettingsStore((state) => state.setTocWidgetMode);
+  const setTocWidgetPosition = useReaderSettingsStore((state) => state.setTocWidgetPosition);
+  const setControlWidgetMode = useReaderSettingsStore((state) => state.setControlWidgetMode);
+  const setControlWidgetPosition = useReaderSettingsStore((state) => state.setControlWidgetPosition);
+  const resetFloatingPositions = useReaderSettingsStore((state) => state.resetFloatingPositions);
 
   const [pdfData, setPdfData] = useState<ParsedPdf | null>(null);
   const [pdfDocumentSource, setPdfDocumentSource] = useState<PdfDocumentSource | null>(null);
@@ -165,16 +165,15 @@ export const PdfReader: React.FC<PdfReaderProps> = ({ book, onClose }) => {
   const [loadError, setLoadError] = useState<BookLoadError | null>(null);
   const [retryToken, setRetryToken] = useState(0);
 
-  const [scale, setScale] = useState<number>(() => clampPdfScale(pdfDefaultScale, 1.0));
+  const [scale, setScale] = useState<number>(() =>
+    clampPdfScale(readerSettings.pdfDefaultScale, 1.0)
+  );
   const [pageInfos, setPageInfos] = useState<PageInfo[]>([]);
   const [currentPage, setCurrentPage] = useState(1);
   const [isFullscreen, setIsFullscreen] = useState(false);
-  const [chromeVisible, setChromeVisible] = useState(true);
+  const [isQuietReading, setIsQuietReading] = useState(false);
   const [outlineSearch, setOutlineSearch] = useState('');
-  const [zoomPopoverOpen, setZoomPopoverOpen] = useState(false);
-  const [isWideDesktop, setIsWideDesktop] = useState(() =>
-    typeof window !== 'undefined' ? window.innerWidth >= 1240 : true
-  );
+  const [activeWidget, setActiveWidget] = useState<'toc' | 'control'>('control');
 
   const vlistRef = useRef<VListHandle>(null);
   const contentRef = useRef<HTMLDivElement>(null);
@@ -183,23 +182,13 @@ export const PdfReader: React.FC<PdfReaderProps> = ({ book, onClose }) => {
   const pageInfosRef = useRef<PageInfo[]>([]);
   const pdfDataRef = useRef<ParsedPdf | null>(null);
   const scaleRef = useRef(scale);
-  const defaultScaleRef = useRef(pdfDefaultScale);
+  const defaultScaleRef = useRef(readerSettings.pdfDefaultScale);
   const positionRef = useRef<PdfPositionAnchor>({ page: 1, pageOffsetRatio: 0 });
   const isRestoredRef = useRef(false);
   const isProgrammaticScrollRef = useRef(false);
   const pendingInitialRestoreRef = useRef<PdfPositionAnchor | null>(null);
   const pendingZoomAnchorRef = useRef<PdfPositionAnchor | null>(null);
   const persisterRef = useRef(createProgressPersister(saveProgress, 350));
-
-  useEffect(() => {
-    const handleResize = () => {
-      setIsWideDesktop(window.innerWidth >= 1240);
-    };
-    window.addEventListener('resize', handleResize);
-    return () => window.removeEventListener('resize', handleResize);
-  }, []);
-
-  const isPinnedLayout = isWideDesktop && tocPinned && tocVisible;
 
   useEffect(() => {
     pageInfosRef.current = pageInfos;
@@ -214,8 +203,8 @@ export const PdfReader: React.FC<PdfReaderProps> = ({ book, onClose }) => {
   }, [scale]);
 
   useEffect(() => {
-    defaultScaleRef.current = pdfDefaultScale;
-  }, [pdfDefaultScale]);
+    defaultScaleRef.current = readerSettings.pdfDefaultScale;
+  }, [readerSettings.pdfDefaultScale]);
 
   const buildProgressSnapshot = useCallback(
     (page: number, pageOffsetRatio: number, currentScale: number): ReadingProgress | null => {
@@ -377,7 +366,11 @@ export const PdfReader: React.FC<PdfReaderProps> = ({ book, onClose }) => {
           void (async () => {
             const updatedInfos = [...infos];
             let hasDiff = false;
-            for (let start = eagerLimit + 1; start <= parsed.pageCount; start += EAGER_VIEWPORT_BATCH_SIZE) {
+            for (
+              let start = eagerLimit + 1;
+              start <= parsed.pageCount;
+              start += EAGER_VIEWPORT_BATCH_SIZE
+            ) {
               if (cancelled) return;
               const end = Math.min(parsed.pageCount, start + EAGER_VIEWPORT_BATCH_SIZE - 1);
               const batch: number[] = [];
@@ -552,9 +545,9 @@ export const PdfReader: React.FC<PdfReaderProps> = ({ book, onClose }) => {
   const handleScroll = useCallback(
     (offset: number) => {
       if (offset > lastScrollOffsetRef.current + 12 && offset > 90) {
-        setChromeVisible(false);
+        setIsQuietReading(true);
       } else if (offset < lastScrollOffsetRef.current - 12 || offset <= 24) {
-        setChromeVisible(true);
+        setIsQuietReading(false);
       }
       lastScrollOffsetRef.current = offset;
 
@@ -625,13 +618,11 @@ export const PdfReader: React.FC<PdfReaderProps> = ({ book, onClose }) => {
 
   const handleFitWidth = useCallback(() => {
     const containerWidth = contentRef.current?.clientWidth ?? window.innerWidth;
-    const availableWidth = Math.max(320, containerWidth - (isPinnedLayout ? 360 : 64));
+    const availableWidth = Math.max(320, containerWidth - 64);
     const currentInfo = pageInfosRef.current[Math.max(0, positionRef.current.page - 1)];
     const pageBaseWidth = currentInfo?.viewport.width ?? 600;
-    const targetScale = availableWidth / Math.max(1, pageBaseWidth);
-    applyZoomScale(targetScale);
-    setZoomPopoverOpen(false);
-  }, [applyZoomScale, isPinnedLayout]);
+    applyZoomScale(availableWidth / Math.max(1, pageBaseWidth));
+  }, [applyZoomScale]);
 
   const goToPage = useCallback(
     (pageNumber: number) => {
@@ -689,7 +680,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({ book, onClose }) => {
     return () => document.removeEventListener('fullscreenchange', handleFullscreenChange);
   }, []);
 
-  // Keyboard shortcuts: Ctrl + Plus / Minus / 0, [ toggle TOC, Escape dismiss overlay
+  // Keyboard shortcuts: Ctrl + Plus / Minus / 0, [ toggle TOC, Escape step down panels
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
@@ -718,16 +709,29 @@ export const PdfReader: React.FC<PdfReaderProps> = ({ book, onClose }) => {
       } else if (!inInput) {
         if (e.key === '[') {
           e.preventDefault();
-          toggleTocVisible();
-        } else if (e.key === 'Escape' && tocVisible && !isPinnedLayout) {
-          setTocVisible(false);
+          setTocWidgetMode(readerSettings.tocWidget.mode === 'full' ? 'collapsed' : 'full');
+          setActiveWidget('toc');
+        } else if (e.key === 'Escape') {
+          if (readerSettings.tocWidget.mode === 'full') {
+            setTocWidgetMode('collapsed');
+          } else if (readerSettings.controlWidget.mode === 'full') {
+            setControlWidgetMode('minimal');
+          }
         }
       }
     };
 
     window.addEventListener('keydown', handleKeyDown, true);
     return () => window.removeEventListener('keydown', handleKeyDown, true);
-  }, [handleZoomIn, handleZoomOut, handleZoomReset, toggleTocVisible, setTocVisible, tocVisible, isPinnedLayout]);
+  }, [
+    handleZoomIn,
+    handleZoomOut,
+    handleZoomReset,
+    readerSettings.tocWidget.mode,
+    readerSettings.controlWidget.mode,
+    setTocWidgetMode,
+    setControlWidgetMode,
+  ]);
 
   // Ctrl + Wheel zoom inside PDF viewport
   useEffect(() => {
@@ -777,7 +781,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({ book, onClose }) => {
           title: (
             <span style={{ display: 'flex', justifyContent: 'space-between', gap: 8 }}>
               <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{item.title}</span>
-              <Text type="secondary" style={{ fontSize: 11, flexShrink: 0 }}>
+              <Text type="secondary" className="tabular-nums" style={{ fontSize: 11, flexShrink: 0 }}>
                 {item.pageNumber}
               </Text>
             </span>
@@ -796,12 +800,9 @@ export const PdfReader: React.FC<PdfReaderProps> = ({ book, onClose }) => {
       const pageNumber = info.node.pageNumber;
       if (pageNumber && !Number.isNaN(pageNumber)) {
         goToPage(pageNumber);
-        if (!isPinnedLayout) {
-          setTocVisible(false);
-        }
       }
     },
-    [goToPage, isPinnedLayout, setTocVisible]
+    [goToPage]
   );
 
   const renderPageItem = useCallback(
@@ -825,49 +826,22 @@ export const PdfReader: React.FC<PdfReaderProps> = ({ book, onClose }) => {
     [scale, pdfDocumentSource, pageCache, handlePageRenderError]
   );
 
-  const zoomPresetsContent = (
-    <div style={{ width: 152, display: 'flex', flexDirection: 'column', gap: 4 }}>
-      <Button
-        type="text"
-        size="small"
-        icon={<ColumnWidthOutlined />}
-        onClick={handleFitWidth}
-        style={{ justifyContent: 'flex-start' }}
-      >
-        {t('reader.fitWidth')}
-      </Button>
-      <Divider style={{ margin: '4px 0' }} />
-      {ZOOM_PRESETS.map((preset) => {
-        const isCurrent = Math.abs(scale - preset) < 0.02;
-        return (
-          <Button
-            key={preset}
-            type={isCurrent ? 'primary' : 'text'}
-            size="small"
-            onClick={() => {
-              applyZoomScale(preset);
-              setZoomPopoverOpen(false);
-            }}
-            style={{ justifyContent: 'space-between', display: 'flex' }}
-          >
-            <span>{Math.round(preset * 100)}%</span>
-          </Button>
-        );
-      })}
-    </div>
-  );
-
   if (loadError) {
     return (
-      <div style={{ height: '100vh', overflow: 'auto' }}>
+      <div style={{ height: '100vh', width: '100vw', overflow: 'auto', backgroundColor: token.colorBgLayout }}>
         <ReaderErrorDisplay error={loadError} onRetry={handleRetry} onBack={handleClose} />
       </div>
     );
   }
 
+  const totalPages = pdfData?.pageCount ?? 0;
+  const progressPercent = totalPages > 0 ? Math.round((currentPage / totalPages) * 100) : 0;
+  const ringRadius = 18;
+  const ringCircumference = 2 * Math.PI * ringRadius;
+  const ringOffset = ringCircumference * (1 - progressPercent / 100);
+
   const glassStyle: React.CSSProperties = {
-    backgroundColor: 'rgba(255, 252, 247, 0.86)',
-    border: `1px solid ${token.colorBorder}`,
+    backgroundColor: 'rgba(255, 252, 247, 0.9)',
   };
 
   return (
@@ -881,168 +855,8 @@ export const PdfReader: React.FC<PdfReaderProps> = ({ book, onClose }) => {
         position: 'relative',
       }}
     >
-      {/* Top hover reveal strip */}
-      <div
-        className="reader-top-hover-zone"
-        onMouseEnter={() => setChromeVisible(true)}
-      />
-
-      {/* Floating Top Glass Capsule */}
-      <header
-        className={`reader-floating-topbar floating-surface ${chromeVisible ? '' : 'is-hidden'}`}
-        style={{
-          ...glassStyle,
-          left: isPinnedLayout ? 'calc(50% + 167px)' : '50%',
-        }}
-      >
-        <Tooltip title={t('nav.backToBookshelf')}>
-          <Button
-            type="text"
-            shape="circle"
-            icon={<HomeOutlined />}
-            onClick={handleClose}
-            aria-label={t('nav.backToBookshelf')}
-          />
-        </Tooltip>
-
-        <Text
-          strong
-          style={{
-            flex: 1,
-            textAlign: 'center',
-            overflow: 'hidden',
-            textOverflow: 'ellipsis',
-            whiteSpace: 'nowrap',
-            padding: '0 8px',
-          }}
-        >
-          {book.metadata.title}
-        </Text>
-
-        <Tooltip title={isFullscreen ? t('reader.exitFullscreen') : t('reader.fullscreen')}>
-          <Button
-            type="text"
-            shape="circle"
-            icon={isFullscreen ? <FullscreenExitOutlined /> : <FullscreenOutlined />}
-            onClick={toggleFullscreen}
-            aria-label={isFullscreen ? t('reader.exitFullscreen') : t('reader.fullscreen')}
-          />
-        </Tooltip>
-      </header>
-
-      {/* Floating Overlay / Pinnable PDF Outline Panel */}
-      <AnimatePresence>
-        {tocVisible && !isPinnedLayout && (
-          <motion.div
-            key="pdf-toc-scrim"
-            className="reader-toc-scrim"
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            transition={{ duration: 0.18 }}
-            onClick={() => setTocVisible(false)}
-          />
-        )}
-        {tocVisible && (
-          <motion.aside
-            key="pdf-toc-panel"
-            className="reader-floating-toc floating-surface"
-            style={glassStyle}
-            initial={{ opacity: 0, x: -24, scale: 0.98 }}
-            animate={{ opacity: 1, x: 0, scale: 1 }}
-            exit={{ opacity: 0, x: -24, scale: 0.98 }}
-            transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
-          >
-            <div
-              style={{
-                padding: '14px 16px 10px',
-                borderBottom: `1px solid ${token.colorBorderSecondary}`,
-                flexShrink: 0,
-              }}
-            >
-              <div
-                style={{
-                  display: 'flex',
-                  justifyContent: 'space-between',
-                  alignItems: 'center',
-                  marginBottom: (pdfData?.outline?.length ?? 0) > 0 ? 10 : 0,
-                }}
-              >
-                <Title level={5} style={{ margin: 0 }}>
-                  {t('reader.toc')}
-                </Title>
-                <Space size={4}>
-                  {isWideDesktop && (
-                    <Tooltip title={tocPinned ? t('reader.unpinToc') : t('reader.pinToc')}>
-                      <Button
-                        type="text"
-                        size="small"
-                        icon={
-                          tocPinned ? (
-                            <PushpinFilled style={{ color: token.colorPrimary }} />
-                          ) : (
-                            <PushpinOutlined />
-                          )
-                        }
-                        onClick={() => setTocPinned(!tocPinned)}
-                        aria-label={tocPinned ? t('reader.unpinToc') : t('reader.pinToc')}
-                      />
-                    </Tooltip>
-                  )}
-                  <Tooltip title={t('reader.hideToc')}>
-                    <Button
-                      type="text"
-                      size="small"
-                      icon={<CloseOutlined />}
-                      onClick={() => setTocVisible(false)}
-                      aria-label={t('reader.hideToc')}
-                    />
-                  </Tooltip>
-                </Space>
-              </div>
-
-              {(pdfData?.outline?.length ?? 0) > 0 && (
-                <Input
-                  size="small"
-                  allowClear
-                  prefix={<SearchOutlined style={{ opacity: 0.5 }} />}
-                  placeholder={t('reader.searchToc')}
-                  value={outlineSearch}
-                  onChange={(e) => setOutlineSearch(e.target.value)}
-                />
-              )}
-            </div>
-
-            <div style={{ flex: 1, overflow: 'auto', padding: '8px 10px 16px' }}>
-              {outlineTreeData.length > 0 ? (
-                <Tree
-                  treeData={outlineTreeData}
-                  onSelect={handleTreeSelect}
-                  defaultExpandAll
-                  blockNode
-                  style={{ backgroundColor: 'transparent' }}
-                />
-              ) : (
-                <Empty
-                  description={outlineSearch.trim() ? t('reader.noTocMatch') : t('reader.noToc')}
-                  image={Empty.PRESENTED_IMAGE_SIMPLE}
-                  style={{ padding: '32px 0' }}
-                />
-              )}
-            </div>
-          </motion.aside>
-        )}
-      </AnimatePresence>
-
-      {/* Full-Viewport Virtualized PDF Canvas */}
-      <main
-        style={{
-          height: '100%',
-          width: '100%',
-          paddingLeft: isPinnedLayout ? 348 : 0,
-          transition: 'padding-left 0.22s ease',
-        }}
-      >
+      {/* Full-Viewport Virtualized PDF Canvas (ALWAYS 100vw x 100vh) */}
+      <main style={{ height: '100%', width: '100%' }}>
         {loading ? (
           <div
             style={{
@@ -1073,111 +887,398 @@ export const PdfReader: React.FC<PdfReaderProps> = ({ book, onClose }) => {
         )}
       </main>
 
-      {/* Floating Bottom Interactive PDF Control Dock */}
+      {/* Floating Widget 1: Draggable 3-Mode PDF Outline */}
       {!loading && pdfData && (
-        <nav
-          aria-label={t('reader.controls')}
-          className={`reader-floating-dock floating-surface ${chromeVisible ? '' : 'is-quiet'}`}
-          style={{
-            ...glassStyle,
-            left: isPinnedLayout ? 'calc(50% + 167px)' : '50%',
-          }}
-        >
-          <Tooltip title={`${t('reader.toc')} ([)`}>
-            <Button
-              type={tocVisible ? 'primary' : 'text'}
-              shape="circle"
-              size="small"
-              icon={<MenuOutlined />}
-              onClick={toggleTocVisible}
-              aria-label={t('reader.toc')}
-            />
-          </Tooltip>
-
-          <Divider orientation="vertical" style={{ margin: '0 2px' }} />
-
-          {/* Direct editable page jump + live scrubber */}
-          <Space size={6} align="center">
-            <InputNumber
-              size="small"
-              min={1}
-              max={pdfData.pageCount}
-              value={currentPage}
-              controls={false}
-              onChange={(val) => {
-                if (typeof val === 'number' && Number.isFinite(val)) {
-                  goToPage(val);
-                }
-              }}
-              style={{ width: 48, textAlign: 'center' }}
-              aria-label={t('reader.page')}
-            />
-            <Text type="secondary" style={{ fontSize: token.fontSizeSM, whiteSpace: 'nowrap' }}>
-              / {pdfData.pageCount}
-            </Text>
-          </Space>
-
-          <Slider
-            min={1}
-            max={pdfData.pageCount}
-            value={currentPage}
-            onChange={goToPage}
-            style={{ width: 136, margin: '0 6px' }}
-            tooltip={{ formatter: (val) => `${t('reader.page')} ${val}` }}
-          />
-
-          <Divider orientation="vertical" style={{ margin: '0 2px' }} />
-
-          {/* Rich Zoom Control Pill */}
-          <Space size={2} align="center">
-            <Tooltip title={`${t('reader.zoomOut')} (Ctrl -)`}>
-              <Button
-                type="text"
-                shape="circle"
-                size="small"
-                icon={<ZoomOutOutlined />}
-                onClick={handleZoomOut}
-                disabled={scale <= PDF_SCALE_MIN}
-                aria-label={t('reader.zoomOut')}
-              />
+        <FloatingWidget
+          id="pdf-toc"
+          ariaLabel={t('reader.toc')}
+          mode={readerSettings.tocWidget.mode}
+          onModeChange={setTocWidgetMode}
+          xRatio={readerSettings.tocWidget.xRatio}
+          yRatio={readerSettings.tocWidget.yRatio}
+          defaultAnchor={{ xRatio: 0, yRatio: 0 }}
+          onPositionChange={setTocWidgetPosition}
+          zIndex={activeWidget === 'toc' ? 145 : 140}
+          onBringToFront={() => setActiveWidget('toc')}
+          glassStyle={glassStyle}
+          quiet={isQuietReading}
+          renderCollapsed={() => (
+            <Tooltip title={`${t('reader.toc')} ([) · ${t('reader.dragToMove')}`} placement="right">
+              <button
+                type="button"
+                className="floating-orb-btn"
+                aria-label={t('reader.toc')}
+                onClick={() => setTocWidgetMode('full')}
+              >
+                <MenuOutlined style={{ fontSize: 15, color: token.colorText }} />
+              </button>
             </Tooltip>
+          )}
+          renderMinimal={({ dragHandleProps, modeControls }) => (
+            <div className="floating-minimal-pill">
+              <FloatingDragGrip dragHandleProps={dragHandleProps} />
+              <MenuOutlined style={{ fontSize: 13, color: token.colorPrimary, flexShrink: 0 }} />
+              <Text
+                strong
+                ellipsis
+                style={{ maxWidth: 168, fontSize: 13, cursor: 'pointer' }}
+                onClick={() => setTocWidgetMode('full')}
+              >
+                {book.metadata.title}
+              </Text>
+              <Divider orientation="vertical" style={{ margin: '0 2px' }} />
+              {modeControls}
+            </div>
+          )}
+          renderFull={({ dragHandleProps, modeControls }) => (
+            <div className="floating-toc-card">
+              <div
+                {...dragHandleProps}
+                style={{
+                  ...dragHandleProps.style,
+                  padding: '10px 12px',
+                  borderBottom: `1px solid ${token.colorBorderSecondary}`,
+                  flexShrink: 0,
+                }}
+              >
+                <div
+                  style={{
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    gap: 8,
+                    marginBottom: pdfData.outline.length > 0 ? 8 : 0,
+                  }}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+                    <FloatingDragGrip dragHandleProps={dragHandleProps} />
+                    <BookOutlined style={{ color: token.colorPrimary, fontSize: 14 }} />
+                    <Text strong style={{ fontSize: 14 }}>
+                      {t('reader.toc')}
+                    </Text>
+                  </div>
+                  {modeControls}
+                </div>
 
-            <Popover
-              content={zoomPresetsContent}
-              trigger="click"
-              placement="top"
-              open={zoomPopoverOpen}
-              onOpenChange={setZoomPopoverOpen}
-            >
-              <Tooltip title={t('reader.zoomPresets')}>
+                {pdfData.outline.length > 0 && (
+                  <Input
+                    size="small"
+                    allowClear
+                    prefix={<SearchOutlined style={{ color: token.colorTextTertiary }} />}
+                    placeholder={t('reader.searchToc')}
+                    value={outlineSearch}
+                    onChange={(e) => setOutlineSearch(e.target.value)}
+                    data-no-drag="true"
+                  />
+                )}
+              </div>
+
+              <div style={{ flex: 1, overflow: 'auto', padding: '8px 10px 12px' }}>
+                {outlineTreeData.length > 0 ? (
+                  <Tree
+                    treeData={outlineTreeData}
+                    onSelect={handleTreeSelect}
+                    defaultExpandAll
+                    blockNode
+                  />
+                ) : (
+                  <Empty
+                    description={outlineSearch.trim() ? t('reader.noTocMatch') : t('reader.noToc')}
+                    image={Empty.PRESENTED_IMAGE_SIMPLE}
+                    style={{ padding: '28px 0' }}
+                  />
+                )}
+              </div>
+            </div>
+          )}
+        />
+      )}
+
+      {/* Floating Widget 2: Draggable 3-Mode PDF Control Panel */}
+      {!loading && pdfData && (
+        <FloatingWidget
+          id="pdf-controls"
+          ariaLabel={t('reader.controls')}
+          mode={readerSettings.controlWidget.mode}
+          onModeChange={setControlWidgetMode}
+          xRatio={readerSettings.controlWidget.xRatio}
+          yRatio={readerSettings.controlWidget.yRatio}
+          defaultAnchor={{ xRatio: 0.5, yRatio: 1 }}
+          onPositionChange={setControlWidgetPosition}
+          zIndex={activeWidget === 'control' ? 145 : 140}
+          onBringToFront={() => setActiveWidget('control')}
+          glassStyle={glassStyle}
+          quiet={isQuietReading}
+          renderCollapsed={() => (
+            <Tooltip title={`${t('reader.controls')} · ${t('reader.dragToMove')}`} placement="top">
+              <button
+                type="button"
+                className="floating-orb-btn floating-orb-progress"
+                aria-label={t('reader.controls')}
+                onClick={() => setControlWidgetMode('minimal')}
+              >
+                <svg width="44" height="44" viewBox="0 0 44 44" aria-hidden="true">
+                  <circle
+                    cx="22"
+                    cy="22"
+                    r={ringRadius}
+                    fill="none"
+                    stroke={token.colorBorderSecondary}
+                    strokeWidth="2.5"
+                  />
+                  <circle
+                    cx="22"
+                    cy="22"
+                    r={ringRadius}
+                    fill="none"
+                    stroke={token.colorPrimary}
+                    strokeWidth="2.5"
+                    strokeLinecap="round"
+                    strokeDasharray={ringCircumference}
+                    strokeDashoffset={ringOffset}
+                    transform="rotate(-90 22 22)"
+                  />
+                </svg>
+                <span className="floating-orb-label tabular-nums" style={{ color: token.colorText }}>
+                  {currentPage}
+                </span>
+              </button>
+            </Tooltip>
+          )}
+          renderMinimal={({ dragHandleProps, modeControls }) => (
+            <div className="floating-minimal-pill">
+              <FloatingDragGrip dragHandleProps={dragHandleProps} />
+
+              <Tooltip title={t('nav.backToBookshelf')}>
                 <Button
                   type="text"
                   size="small"
-                  style={{
-                    minWidth: 54,
-                    fontWeight: 600,
-                    fontSize: token.fontSizeSM,
-                    borderRadius: 999,
+                  shape="circle"
+                  icon={<HomeOutlined />}
+                  onClick={handleClose}
+                  aria-label={t('nav.backToBookshelf')}
+                />
+              </Tooltip>
+
+              <Divider orientation="vertical" style={{ margin: '0 2px' }} />
+
+              <Space size={4} align="center">
+                <InputNumber
+                  size="small"
+                  className="dock-page-input"
+                  min={1}
+                  max={pdfData.pageCount}
+                  value={currentPage}
+                  controls={false}
+                  onChange={(val) => {
+                    if (typeof val === 'number' && Number.isFinite(val)) {
+                      goToPage(val);
+                    }
                   }}
+                  aria-label={t('reader.page')}
+                />
+                <Text type="secondary" className="tabular-nums" style={{ fontSize: 12, whiteSpace: 'nowrap' }}>
+                  / {pdfData.pageCount}
+                </Text>
+              </Space>
+
+              <Divider orientation="vertical" style={{ margin: '0 2px' }} />
+
+              <Space size={2} align="center">
+                <Button
+                  type="text"
+                  size="small"
+                  shape="circle"
+                  icon={<ZoomOutOutlined />}
+                  onClick={handleZoomOut}
+                  disabled={scale <= PDF_SCALE_MIN}
+                  aria-label={t('reader.zoomOut')}
+                />
+                <Text
+                  strong
+                  className="tabular-nums"
+                  style={{ fontSize: 12, minWidth: 42, textAlign: 'center', cursor: 'pointer' }}
+                  onClick={() => setControlWidgetMode('full')}
                 >
                   {Math.round(scale * 100)}%
-                </Button>
-              </Tooltip>
-            </Popover>
+                </Text>
+                <Button
+                  type="text"
+                  size="small"
+                  shape="circle"
+                  icon={<ZoomInOutlined />}
+                  onClick={handleZoomIn}
+                  disabled={scale >= PDF_SCALE_MAX}
+                  aria-label={t('reader.zoomIn')}
+                />
+              </Space>
 
-            <Tooltip title={`${t('reader.zoomIn')} (Ctrl +)`}>
-              <Button
-                type="text"
-                shape="circle"
-                size="small"
-                icon={<ZoomInOutlined />}
-                onClick={handleZoomIn}
-                disabled={scale >= PDF_SCALE_MAX}
-                aria-label={t('reader.zoomIn')}
-              />
-            </Tooltip>
-          </Space>
-        </nav>
+              <Divider orientation="vertical" style={{ margin: '0 2px' }} />
+
+              {modeControls}
+            </div>
+          )}
+          renderFull={({ dragHandleProps, modeControls }) => (
+            <div className="floating-control-card">
+              {/* Draggable Card Header */}
+              <div
+                {...dragHandleProps}
+                className="floating-card-header"
+                style={{
+                  ...dragHandleProps.style,
+                  borderBottom: `1px solid ${token.colorBorderSecondary}`,
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0, flex: 1 }}>
+                  <FloatingDragGrip dragHandleProps={dragHandleProps} />
+                  <Tooltip title={t('nav.backToBookshelf')}>
+                    <Button
+                      type="text"
+                      size="small"
+                      shape="circle"
+                      icon={<HomeOutlined />}
+                      onClick={handleClose}
+                      aria-label={t('nav.backToBookshelf')}
+                    />
+                  </Tooltip>
+                  <Text strong ellipsis style={{ fontSize: 13 }}>
+                    {book.metadata.title}
+                  </Text>
+                </div>
+                {modeControls}
+              </div>
+
+              {/* Card Body */}
+              <div className="floating-card-body">
+                {/* Page Navigation & Scrubber */}
+                <div>
+                  <div className="floating-section-row">
+                    <Text type="secondary" style={{ fontSize: 12 }}>
+                      {t('reader.page')}
+                    </Text>
+                    <Space size={6} align="center">
+                      <InputNumber
+                        size="small"
+                        className="dock-page-input"
+                        min={1}
+                        max={pdfData.pageCount}
+                        value={currentPage}
+                        controls={false}
+                        onChange={(val) => {
+                          if (typeof val === 'number' && Number.isFinite(val)) {
+                            goToPage(val);
+                          }
+                        }}
+                        aria-label={t('reader.page')}
+                      />
+                      <Text type="secondary" className="tabular-nums" style={{ fontSize: 12 }}>
+                        / {pdfData.pageCount} ({progressPercent}%)
+                      </Text>
+                    </Space>
+                  </div>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 6 }}>
+                    <Button
+                      size="small"
+                      shape="circle"
+                      icon={<LeftOutlined />}
+                      onClick={() => goToPage(currentPage - 1)}
+                      disabled={currentPage <= 1}
+                      aria-label={t('reader.previous')}
+                    />
+                    <Slider
+                      min={1}
+                      max={pdfData.pageCount}
+                      value={currentPage}
+                      onChange={goToPage}
+                      tooltip={{ formatter: (val) => `${t('reader.page')} ${val}` }}
+                      style={{ flex: 1, margin: '4px 6px' }}
+                    />
+                    <Button
+                      size="small"
+                      shape="circle"
+                      icon={<RightOutlined />}
+                      onClick={() => goToPage(currentPage + 1)}
+                      disabled={currentPage >= pdfData.pageCount}
+                      aria-label={t('reader.next')}
+                    />
+                  </div>
+                </div>
+
+                <Divider style={{ margin: '2px 0' }} />
+
+                {/* Zoom Controls + 1-Click Presets */}
+                <div>
+                  <div className="floating-section-row">
+                    <Text type="secondary" style={{ fontSize: 12 }}>
+                      {t('reader.zoomPresets')}
+                    </Text>
+                    <Space size={6} align="center">
+                      <Button
+                        size="small"
+                        shape="circle"
+                        icon={<ZoomOutOutlined />}
+                        onClick={handleZoomOut}
+                        disabled={scale <= PDF_SCALE_MIN}
+                        aria-label={t('reader.zoomOut')}
+                      />
+                      <Text strong className="tabular-nums" style={{ minWidth: 44, textAlign: 'center', fontSize: 12 }}>
+                        {Math.round(scale * 100)}%
+                      </Text>
+                      <Button
+                        size="small"
+                        shape="circle"
+                        icon={<ZoomInOutlined />}
+                        onClick={handleZoomIn}
+                        disabled={scale >= PDF_SCALE_MAX}
+                        aria-label={t('reader.zoomIn')}
+                      />
+                    </Space>
+                  </div>
+
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 6, marginTop: 8 }}>
+                    <Button
+                      size="small"
+                      icon={<ColumnWidthOutlined />}
+                      onClick={handleFitWidth}
+                    >
+                      {t('reader.fitWidth')}
+                    </Button>
+                    {ZOOM_PRESETS.map((preset) => {
+                      const isCurrent = Math.abs(scale - preset) < 0.02;
+                      return (
+                        <Button
+                          key={preset}
+                          size="small"
+                          type={isCurrent ? 'primary' : 'default'}
+                          className="tabular-nums"
+                          onClick={() => applyZoomScale(preset)}
+                        >
+                          {Math.round(preset * 100)}%
+                        </Button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <Divider style={{ margin: '2px 0' }} />
+
+                {/* Utility Footer */}
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                  <Button
+                    size="small"
+                    icon={isFullscreen ? <FullscreenExitOutlined /> : <FullscreenOutlined />}
+                    onClick={toggleFullscreen}
+                  >
+                    {isFullscreen ? t('reader.exitFullscreen') : t('reader.fullscreen')}
+                  </Button>
+                  <Button size="small" icon={<AimOutlined />} onClick={resetFloatingPositions}>
+                    {t('reader.resetWidgetPositions')}
+                  </Button>
+                </div>
+              </div>
+            </div>
+          )}
+        />
       )}
     </div>
   );

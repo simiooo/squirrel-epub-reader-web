@@ -35,24 +35,26 @@ export const SyncToCloudModal: React.FC<SyncToCloudModalProps> = ({
   const [conflictModalVisible, setConflictModalVisible] = useState(false);
 
   useEffect(() => {
-    if (visible) {
-      loadConnectors();
-    }
-  }, [visible]);
-
-  const loadConnectors = async () => {
-    setLoading(true);
-    try {
-      const allConnectors = await getAllConnectors();
-      const authenticatedConnectors = allConnectors.filter(c => c.authStatus === 'authenticated');
-      setConnectors(authenticatedConnectors);
-    } catch (error) {
-      console.error('Failed to load connectors:', error);
-      message.error(t('book.loadFailed'));
-    } finally {
-      setLoading(false);
-    }
-  };
+    if (!visible) return;
+    let cancelled = false;
+    getAllConnectors()
+      .then((allConnectors) => {
+        if (cancelled) return;
+        setConnectors(allConnectors.filter((c) => c.authStatus === 'authenticated'));
+      })
+      .catch((error) => {
+        if (!cancelled) {
+          console.error('Failed to load connectors:', error);
+          message.error(t('book.loadFailed'));
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [visible, t]);
 
   const handleConnectorChange = useCallback((connectorId: string) => {
     const connector = connectors.find(c => c.id === connectorId);
@@ -150,7 +152,7 @@ export const SyncToCloudModal: React.FC<SyncToCloudModalProps> = ({
             <>
               <Alert
                 type="info"
-                message={t('cloudStorage.syncToCloud.noConnectors')}
+                title={t('cloudStorage.syncToCloud.noConnectors')}
                 showIcon
                 style={{ marginBottom: 16 }}
               />
@@ -190,13 +192,21 @@ export const SyncToCloudModal: React.FC<SyncToCloudModalProps> = ({
               </Form.Item>
 
               {book && (
-                <div style={{ marginBottom: 16, padding: 12, background: token.colorFillSecondary, borderRadius: 8 }}>
-                  <Text strong style={{ display: 'block', marginBottom: 4 }}>
+                <div
+                  style={{
+                    marginBottom: 16,
+                    padding: '12px 14px',
+                    background: token.colorFillAlter,
+                    border: `1px solid ${token.colorBorderSecondary}`,
+                    borderRadius: token.borderRadius,
+                  }}
+                >
+                  <Text strong style={{ display: 'block', marginBottom: 4, fontSize: 14 }}>
                     {book.metadata.title}
                   </Text>
-                  <Text type="secondary">{book.metadata.author}</Text>
+                  <Text type="secondary" style={{ fontSize: 13 }}>{book.metadata.author}</Text>
                   <br />
-                  <Text type="secondary" style={{ fontSize: 12 }}>
+                  <Text type="secondary" className="tabular-nums" style={{ fontSize: 12 }}>
                     {t('cloudStorage.syncToCloud.localSize')}: {(book.file.size / 1024 / 1024).toFixed(2)} MB
                   </Text>
                 </div>

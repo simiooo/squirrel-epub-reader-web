@@ -374,7 +374,7 @@ export const BookImport: React.FC<BookImportProps> = ({ onImport, ref }) => {
                         width: 52,
                         height: 76,
                         objectFit: 'cover',
-                        borderRadius: 6,
+                        borderRadius: token.borderRadiusSM + 2,
                         flexShrink: 0,
                       }}
                     />
@@ -383,7 +383,7 @@ export const BookImport: React.FC<BookImportProps> = ({ onImport, ref }) => {
                       style={{
                         width: 52,
                         height: 76,
-                        borderRadius: 6,
+                        borderRadius: token.borderRadiusSM + 2,
                         backgroundColor: token.colorFillSecondary,
                         display: 'flex',
                         alignItems: 'center',
@@ -476,14 +476,14 @@ export const BookImport: React.FC<BookImportProps> = ({ onImport, ref }) => {
                                   style={{
                                     margin: 0,
                                     fontFamily: token.fontFamilyCode,
-                                    fontSize: 11,
+                                    fontSize: 12,
                                     whiteSpace: 'pre-wrap',
                                     wordBreak: 'break-word',
                                     maxHeight: 160,
                                     overflow: 'auto',
                                     backgroundColor: token.colorFillAlter,
-                                    padding: 8,
-                                    borderRadius: 4,
+                                    padding: '8px 10px',
+                                    borderRadius: token.borderRadiusSM + 2,
                                   }}
                                 >
                                   {item.error.toDiagnosticReport()}

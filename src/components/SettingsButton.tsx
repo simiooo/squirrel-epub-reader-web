@@ -23,7 +23,6 @@ import { GestureSettingsTab } from './gesture/GestureSettingsTab';
 import { CloudStorageTab } from './cloud/CloudStorageTab';
 import {
   useReaderSettingsStore,
-  EPUB_THEMES,
   EPUB_FONT_SIZE_MIN,
   EPUB_FONT_SIZE_MAX,
   EPUB_FONT_SIZE_STEP,
@@ -32,6 +31,7 @@ import {
   PDF_SCALE_STEP,
   type EpubThemeId,
 } from '../stores/readerSettingsStore';
+import { READER_THEME_SWATCHES } from '../theme/appTheme';
 
 const { Text } = Typography;
 
@@ -119,31 +119,30 @@ export const SettingsButton: React.FC<SettingsButtonProps> = ({ onCloudSyncCompl
 
         {activeSection === 'reader' && (
           <Card size="small" style={{ borderRadius: token.borderRadiusLG }}>
-            <Space direction="vertical" size={18} style={{ width: '100%' }}>
+            <Space direction="vertical" size={16} style={{ width: '100%' }}>
               <div>
-                <Text type="secondary" style={{ fontSize: token.fontSizeSM, display: 'block', marginBottom: 8 }}>
+                <Text type="secondary" style={{ fontSize: 12, display: 'block', marginBottom: 8 }}>
                   {t('reader.theme')}
                 </Text>
-                <div style={{ display: 'flex', gap: 10 }}>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 8 }}>
                   {THEME_LIST.map((themeId) => {
-                    const palette = EPUB_THEMES[themeId];
+                    const sw = READER_THEME_SWATCHES[themeId];
                     const isActive = readerSettings.epubTheme === themeId;
                     return (
-                      <Tooltip key={themeId} title={t(`reader.themes.${themeId}`)}>
-                        <button
-                          type="button"
-                          className={`theme-swatch-btn ${isActive ? 'is-active' : ''}`}
-                          onClick={() => setEpubTheme(themeId)}
-                          style={{
-                            backgroundColor: palette.swatch,
-                            borderColor: isActive ? token.colorPrimary : palette.border,
-                            color: palette.isDark ? '#F5EFE6' : '#3E2723',
-                            flex: 1,
-                          }}
-                        >
-                          {isActive && <CheckOutlined style={{ fontSize: 13 }} />}
-                        </button>
-                      </Tooltip>
+                      <button
+                        key={themeId}
+                        type="button"
+                        className={`theme-swatch-btn ${isActive ? 'is-active' : ''}`}
+                        onClick={() => setEpubTheme(themeId)}
+                        style={{
+                          backgroundColor: sw.bg,
+                          borderColor: isActive ? token.colorPrimary : sw.border,
+                          color: sw.text,
+                        }}
+                      >
+                        {isActive && <CheckOutlined style={{ fontSize: 11 }} />}
+                        <span>{t(`reader.themes.${themeId}`)}</span>
+                      </button>
                     );
                   })}
                 </div>
@@ -151,8 +150,8 @@ export const SettingsButton: React.FC<SettingsButtonProps> = ({ onCloudSyncCompl
 
               <div>
                 <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 4 }}>
-                  <Text type="secondary" style={{ fontSize: token.fontSizeSM }}>{t('reader.fontSize')}</Text>
-                  <Text strong style={{ fontSize: token.fontSizeSM }}>{readerSettings.epubFontSize}px</Text>
+                  <Text type="secondary" style={{ fontSize: 12 }}>{t('reader.fontSize')}</Text>
+                  <Text strong className="tabular-nums" style={{ fontSize: 13 }}>{readerSettings.epubFontSize}px</Text>
                 </div>
                 <Slider
                   min={EPUB_FONT_SIZE_MIN}
@@ -164,7 +163,7 @@ export const SettingsButton: React.FC<SettingsButtonProps> = ({ onCloudSyncCompl
               </div>
 
               <div>
-                <Text type="secondary" style={{ fontSize: token.fontSizeSM, display: 'block', marginBottom: 6 }}>
+                <Text type="secondary" style={{ fontSize: 12, display: 'block', marginBottom: 6 }}>
                   {t('reader.lineHeight')}
                 </Text>
                 <Segmented
@@ -186,7 +185,7 @@ export const SettingsButton: React.FC<SettingsButtonProps> = ({ onCloudSyncCompl
               </div>
 
               <div>
-                <Text type="secondary" style={{ fontSize: token.fontSizeSM, display: 'block', marginBottom: 6 }}>
+                <Text type="secondary" style={{ fontSize: 12, display: 'block', marginBottom: 6 }}>
                   {t('reader.contentWidth')}
                 </Text>
                 <Segmented
@@ -209,8 +208,8 @@ export const SettingsButton: React.FC<SettingsButtonProps> = ({ onCloudSyncCompl
 
               <div>
                 <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 4 }}>
-                  <Text type="secondary" style={{ fontSize: token.fontSizeSM }}>{t('settings.pdfDefaultScale')}</Text>
-                  <Text strong style={{ fontSize: token.fontSizeSM }}>
+                  <Text type="secondary" style={{ fontSize: 12 }}>{t('settings.pdfDefaultScale')}</Text>
+                  <Text strong className="tabular-nums" style={{ fontSize: 13 }}>
                     {Math.round(readerSettings.pdfDefaultScale * 100)}%
                   </Text>
                 </div>

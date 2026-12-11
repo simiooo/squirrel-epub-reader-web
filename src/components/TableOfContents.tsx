@@ -1,26 +1,16 @@
 import React, { useState, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Tree, Empty, Button, Input, Typography, Tooltip, Space, theme } from 'antd';
-import {
-  FileTextOutlined,
-  ReadOutlined,
-  CloseOutlined,
-  BookOutlined,
-  SearchOutlined,
-  PushpinOutlined,
-  PushpinFilled,
-} from '@ant-design/icons';
+import { Tree, Empty, Input, Typography, theme } from 'antd';
+import { FileTextOutlined, ReadOutlined, BookOutlined, SearchOutlined } from '@ant-design/icons';
 import type { Chapter } from '../types';
+import { FloatingDragGrip, type DragHandleProps } from './FloatingWidget';
 
 interface TableOfContentsProps {
   chapters: Chapter[];
   currentChapterId?: string;
   onSelect: (chapterId: string, anchor?: string) => void;
-  onClose?: () => void;
-  pinned?: boolean;
-  canPin?: boolean;
-  onTogglePin?: () => void;
-  isDark?: boolean;
+  dragHandleProps?: DragHandleProps;
+  headerExtra?: React.ReactNode;
 }
 
 interface TreeNode {
@@ -32,7 +22,7 @@ interface TreeNode {
   isCurrent?: boolean;
 }
 
-const { Title } = Typography;
+const { Text } = Typography;
 
 function containsChapterId(chapter: Chapter, targetId: string): boolean {
   if (chapter.id === targetId) return true;
@@ -73,11 +63,8 @@ export const TableOfContents: React.FC<TableOfContentsProps> = ({
   chapters,
   currentChapterId,
   onSelect,
-  onClose,
-  pinned = false,
-  canPin = false,
-  onTogglePin,
-  isDark = false,
+  dragHandleProps,
+  headerExtra,
 }) => {
   const { t } = useTranslation();
   const { token } = theme.useToken();
@@ -158,10 +145,13 @@ export const TableOfContents: React.FC<TableOfContentsProps> = ({
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
+      {/* Draggable header */}
       <div
+        {...(dragHandleProps ?? {})}
         style={{
-          padding: '14px 16px 10px',
-          borderBottom: `1px solid ${isDark ? 'rgba(255,248,240,0.08)' : token.colorBorderSecondary}`,
+          ...(dragHandleProps?.style ?? {}),
+          padding: '10px 12px',
+          borderBottom: `1px solid ${token.colorBorderSecondary}`,
           flexShrink: 0,
         }}
       >
@@ -170,84 +160,47 @@ export const TableOfContents: React.FC<TableOfContentsProps> = ({
             display: 'flex',
             justifyContent: 'space-between',
             alignItems: 'center',
-            marginBottom: chapters.length > 0 ? 10 : 0,
+            gap: 8,
+            marginBottom: chapters.length > 0 ? 8 : 0,
           }}
         >
-          <Title
-            level={5}
-            style={{
-              margin: 0,
-              display: 'flex',
-              alignItems: 'center',
-              gap: 8,
-              color: isDark ? '#F5EFE6' : undefined,
-            }}
-          >
-            <BookOutlined />
-            {t('reader.toc')}
-          </Title>
-          <Space size={4}>
-            {canPin && onTogglePin && (
-              <Tooltip title={pinned ? t('reader.unpinToc') : t('reader.pinToc')}>
-                <Button
-                  type="text"
-                  size="small"
-                  icon={pinned ? <PushpinFilled style={{ color: token.colorPrimary }} /> : <PushpinOutlined />}
-                  onClick={onTogglePin}
-                  aria-label={pinned ? t('reader.unpinToc') : t('reader.pinToc')}
-                  style={{ color: isDark ? '#E6DFD5' : undefined }}
-                />
-              </Tooltip>
-            )}
-            {onClose && (
-              <Tooltip title={t('reader.hideToc')}>
-                <Button
-                  type="text"
-                  size="small"
-                  icon={<CloseOutlined />}
-                  onClick={onClose}
-                  aria-label={t('reader.hideToc')}
-                  style={{ color: isDark ? '#E6DFD5' : undefined }}
-                />
-              </Tooltip>
-            )}
-          </Space>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+            {dragHandleProps && <FloatingDragGrip dragHandleProps={dragHandleProps} />}
+            <BookOutlined style={{ color: token.colorPrimary, fontSize: 14 }} />
+            <Text strong style={{ fontSize: 14 }}>
+              {t('reader.toc')}
+            </Text>
+          </div>
+          {headerExtra}
         </div>
 
         {chapters.length > 0 && (
           <Input
             size="small"
             allowClear
-            prefix={<SearchOutlined style={{ opacity: 0.5 }} />}
+            prefix={<SearchOutlined style={{ color: token.colorTextTertiary }} />}
             placeholder={t('reader.searchToc')}
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            style={
-              isDark
-                ? {
-                    backgroundColor: 'rgba(255, 248, 240, 0.08)',
-                    borderColor: 'rgba(255, 248, 240, 0.14)',
-                    color: '#F5EFE6',
-                  }
-                : undefined
-            }
+            data-no-drag="true"
           />
         )}
       </div>
 
+      {/* Scrollable TOC Tree */}
       <div
         data-gesture-scrollable
         style={{
           flex: 1,
           overflow: 'auto',
-          padding: '8px 12px 16px',
+          padding: '8px 10px 12px',
         }}
       >
         {visibleChapters.length === 0 ? (
           <Empty
             description={searchQuery.trim() ? t('reader.noTocMatch') : t('reader.noToc')}
             image={Empty.PRESENTED_IMAGE_SIMPLE}
-            style={{ padding: '32px 0' }}
+            style={{ padding: '28px 0' }}
           />
         ) : (
           <Tree
@@ -256,9 +209,6 @@ export const TableOfContents: React.FC<TableOfContentsProps> = ({
             selectedKeys={currentChapterId ? [currentChapterId] : []}
             onSelect={handleSelect}
             onExpand={handleExpand}
-            style={{
-              backgroundColor: 'transparent',
-            }}
             blockNode
             showLine={{ showLeafIcon: false }}
           />

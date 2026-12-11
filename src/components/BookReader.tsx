@@ -1,14 +1,13 @@
 import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
+  ConfigProvider,
   Button,
   Space,
   Typography,
   Divider,
   message,
-  Progress,
   Skeleton,
-  Popover,
   Slider,
   Segmented,
   Tooltip,
@@ -19,26 +18,26 @@ import {
   RightOutlined,
   HomeOutlined,
   MenuOutlined,
-  FontSizeOutlined,
   UndoOutlined,
   CheckOutlined,
   MinusOutlined,
   PlusOutlined,
+  AimOutlined,
 } from '@ant-design/icons';
-import { AnimatePresence, motion } from 'framer-motion';
 import { TableOfContents } from './TableOfContents';
+import { FloatingWidget, FloatingDragGrip } from './FloatingWidget';
 import { ReaderErrorDisplay } from './ReaderErrorDisplay';
 import { GestureIndicator } from './gesture/GestureIndicator';
 import { GestureOverlay } from './gesture/GestureOverlay';
 import { useGestureStore } from '../stores/gestureStore';
 import {
   useReaderSettingsStore,
-  EPUB_THEMES,
   EPUB_FONT_SIZE_MIN,
   EPUB_FONT_SIZE_MAX,
   EPUB_FONT_SIZE_STEP,
   type EpubThemeId,
 } from '../stores/readerSettingsStore';
+import { getReaderThemeConfig, READER_THEME_SWATCHES } from '../theme/appTheme';
 import { epubParser, normalizeZipPath, resolveEpubPath } from '../utils/epubParser';
 import { ImageResourceManager } from '../utils/imageManager';
 import { saveProgress, getProgress } from '../db';
@@ -103,7 +102,33 @@ interface PendingScrollRestore {
   anchor?: string;
 }
 
+/**
+ * Outer wrapper that applies the active EPUB theme via Ant Design's native nested
+ * `<ConfigProvider theme={...}>`, so every Ant Design component and `--antd-*` CSS
+ * variable adapts natively without manual dark-mode hacks.
+ */
 export const BookReader: React.FC<BookReaderProps> = ({ book, onClose }) => {
+  const epubTheme = useReaderSettingsStore((state) => state.settings.epubTheme);
+  const epubFontSize = useReaderSettingsStore((state) => state.settings.epubFontSize);
+  const epubLineHeight = useReaderSettingsStore((state) => state.settings.epubLineHeight);
+
+  const readerThemeConfig = useMemo(
+    () =>
+      getReaderThemeConfig(epubTheme, {
+        epubFontSize,
+        epubLineHeight,
+      }),
+    [epubTheme, epubFontSize, epubLineHeight]
+  );
+
+  return (
+    <ConfigProvider theme={readerThemeConfig}>
+      <BookReaderInner book={book} onClose={onClose} />
+    </ConfigProvider>
+  );
+};
+
+const BookReaderInner: React.FC<BookReaderProps> = ({ book, onClose }) => {
   const { t } = useTranslation();
   const { token } = useToken();
 
@@ -111,18 +136,20 @@ export const BookReader: React.FC<BookReaderProps> = ({ book, onClose }) => {
   const updateGestureSettings = useGestureStore((state) => state.updateSettings);
 
   const readerSettings = useReaderSettingsStore((state) => state.settings);
-  const setTocVisible = useReaderSettingsStore((state) => state.setTocVisible);
-  const toggleTocVisible = useReaderSettingsStore((state) => state.toggleTocVisible);
-  const setTocPinned = useReaderSettingsStore((state) => state.setTocPinned);
   const setEpubTheme = useReaderSettingsStore((state) => state.setEpubTheme);
   const setEpubFontSize = useReaderSettingsStore((state) => state.setEpubFontSize);
   const increaseEpubFontSize = useReaderSettingsStore((state) => state.increaseEpubFontSize);
   const decreaseEpubFontSize = useReaderSettingsStore((state) => state.decreaseEpubFontSize);
   const setEpubLineHeight = useReaderSettingsStore((state) => state.setEpubLineHeight);
   const setEpubContentWidth = useReaderSettingsStore((state) => state.setEpubContentWidth);
+  const setTocWidgetMode = useReaderSettingsStore((state) => state.setTocWidgetMode);
+  const setTocWidgetPosition = useReaderSettingsStore((state) => state.setTocWidgetPosition);
+  const setControlWidgetMode = useReaderSettingsStore((state) => state.setControlWidgetMode);
+  const setControlWidgetPosition = useReaderSettingsStore((state) => state.setControlWidgetPosition);
+  const resetFloatingPositions = useReaderSettingsStore((state) => state.resetFloatingPositions);
   const resetReaderSettings = useReaderSettingsStore((state) => state.resetSettings);
 
-  const activeTheme = EPUB_THEMES[readerSettings.epubTheme] ?? EPUB_THEMES.paper;
+  const activeSwatch = READER_THEME_SWATCHES[readerSettings.epubTheme] ?? READER_THEME_SWATCHES.paper;
 
   const [chapters, setChapters] = useState<ParsedChapter[]>([]);
   const [tableOfContents, setTableOfContents] = useState<Chapter[]>([]);
@@ -133,11 +160,9 @@ export const BookReader: React.FC<BookReaderProps> = ({ book, onClose }) => {
   const [loadError, setLoadError] = useState<BookLoadError | null>(null);
   const [retryToken, setRetryToken] = useState(0);
   const [tocToChapterMap, setTocToChapterMap] = useState<Map<string, number>>(new Map());
-  const [chromeVisible, setChromeVisible] = useState(true);
+  const [isQuietReading, setIsQuietReading] = useState(false);
   const [scrubIndex, setScrubIndex] = useState<number | null>(null);
-  const [isWideDesktop, setIsWideDesktop] = useState(() =>
-    typeof window !== 'undefined' ? window.innerWidth >= 1240 : true
-  );
+  const [activeWidget, setActiveWidget] = useState<'toc' | 'control'>('control');
 
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const chapterContentRef = useRef<HTMLDivElement>(null);
@@ -148,16 +173,6 @@ export const BookReader: React.FC<BookReaderProps> = ({ book, onClose }) => {
   const chaptersRef = useRef<ParsedChapter[]>([]);
   const currentChapterIndexRef = useRef(0);
   const persisterRef = useRef(createProgressPersister(saveProgress, 350));
-
-  useEffect(() => {
-    const handleResize = () => {
-      setIsWideDesktop(window.innerWidth >= 1240);
-    };
-    window.addEventListener('resize', handleResize);
-    return () => window.removeEventListener('resize', handleResize);
-  }, []);
-
-  const isPinnedLayout = isWideDesktop && readerSettings.tocPinned && readerSettings.tocVisible;
 
   useEffect(() => {
     chaptersRef.current = chapters;
@@ -452,7 +467,7 @@ export const BookReader: React.FC<BookReaderProps> = ({ book, onClose }) => {
         lastScrollTopRef.current = container.scrollTop;
         chapterScrollRatioRef.current = ratioAfter;
         setChapterScrollRatio(ratioAfter);
-        setChromeVisible(true);
+        setIsQuietReading(false);
 
         requestAnimationFrame(() => {
           if (!cancelled) {
@@ -510,7 +525,7 @@ export const BookReader: React.FC<BookReaderProps> = ({ book, onClose }) => {
     readerSettings.epubContentWidth,
   ]);
 
-  // Attach scroll listener on the actual scrollable container
+  // Scroll listener on full-viewport reading canvas
   useEffect(() => {
     const container = scrollContainerRef.current;
     if (!container) return;
@@ -520,10 +535,10 @@ export const BookReader: React.FC<BookReaderProps> = ({ book, onClose }) => {
       const maxScroll = Math.max(0, container.scrollHeight - container.clientHeight);
       const ratio = maxScroll > 0 ? Math.min(1, Math.max(0, scrollTop / maxScroll)) : 0;
 
-      if (scrollTop > lastScrollTopRef.current && scrollTop > 72) {
-        setChromeVisible(false);
-      } else if (scrollTop < lastScrollTopRef.current - 6 || scrollTop <= 16) {
-        setChromeVisible(true);
+      if (scrollTop > lastScrollTopRef.current + 8 && scrollTop > 72) {
+        setIsQuietReading(true);
+      } else if (scrollTop < lastScrollTopRef.current - 8 || scrollTop <= 16) {
+        setIsQuietReading(false);
       }
       lastScrollTopRef.current = scrollTop;
       chapterScrollRatioRef.current = ratio;
@@ -579,7 +594,7 @@ export const BookReader: React.FC<BookReaderProps> = ({ book, onClose }) => {
       chapterScrollRatioRef.current = 0;
       setCurrentChapterIndex(targetIndex);
       setChapterScrollRatio(0);
-      setChromeVisible(true);
+      setIsQuietReading(false);
 
       const snapshot = buildProgressSnapshot(targetIndex, 0, 0);
       if (snapshot) {
@@ -594,23 +609,17 @@ export const BookReader: React.FC<BookReaderProps> = ({ book, onClose }) => {
       const index = tocToChapterMap.get(chapterId);
       if (index !== undefined && index >= 0) {
         navigateToChapter(index, anchor);
-        if (!isPinnedLayout) {
-          setTocVisible(false);
-        }
         return;
       }
 
       const fallbackIndex = chapters.findIndex((ch) => ch.id === chapterId);
       if (fallbackIndex >= 0) {
         navigateToChapter(fallbackIndex, anchor);
-        if (!isPinnedLayout) {
-          setTocVisible(false);
-        }
       } else {
         message.warning(t('reader.chapterNotFound'));
       }
     },
-    [tocToChapterMap, chapters, navigateToChapter, isPinnedLayout, setTocVisible, t]
+    [tocToChapterMap, chapters, navigateToChapter, t]
   );
 
   const goToPrevious = useCallback(() => {
@@ -621,24 +630,27 @@ export const BookReader: React.FC<BookReaderProps> = ({ book, onClose }) => {
     navigateToChapter(currentChapterIndex + 1);
   }, [navigateToChapter, currentChapterIndex]);
 
-  // Keyboard shortcuts: Left/Right chapter nav, [ toggle TOC, Escape dismiss overlay
+  // Keyboard shortcuts: Left/Right chapter nav, [ toggle TOC, Escape step down full panels
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
       if (
         target &&
-        (target.tagName === 'INPUT' ||
-          target.tagName === 'TEXTAREA' ||
-          target.isContentEditable)
+        (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)
       ) {
         return;
       }
 
       if (e.key === '[') {
         e.preventDefault();
-        toggleTocVisible();
-      } else if (e.key === 'Escape' && readerSettings.tocVisible && !isPinnedLayout) {
-        setTocVisible(false);
+        setTocWidgetMode(readerSettings.tocWidget.mode === 'full' ? 'collapsed' : 'full');
+        setActiveWidget('toc');
+      } else if (e.key === 'Escape') {
+        if (readerSettings.tocWidget.mode === 'full') {
+          setTocWidgetMode('collapsed');
+        } else if (readerSettings.controlWidget.mode === 'full') {
+          setControlWidgetMode('minimal');
+        }
       } else if (!e.ctrlKey && !e.metaKey && !e.altKey) {
         if (e.key === 'ArrowLeft') {
           goToPrevious();
@@ -650,7 +662,14 @@ export const BookReader: React.FC<BookReaderProps> = ({ book, onClose }) => {
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [goToPrevious, goToNext, toggleTocVisible, setTocVisible, readerSettings.tocVisible, isPinnedLayout]);
+  }, [
+    goToPrevious,
+    goToNext,
+    readerSettings.tocWidget.mode,
+    readerSettings.controlWidget.mode,
+    setTocWidgetMode,
+    setControlWidgetMode,
+  ]);
 
   const handleClose = useCallback(async () => {
     await persisterRef.current.flush();
@@ -744,284 +763,49 @@ export const BookReader: React.FC<BookReaderProps> = ({ book, onClose }) => {
     [chapters, currentChapter, currentChapterIndex, navigateToChapter, t]
   );
 
-  const previewChapterIndex = scrubIndex ?? currentChapterIndex;
-  const previewChapterTitle = chapters[previewChapterIndex]?.title || '';
-
-  const scrubberPopoverContent = (
-    <div style={{ width: 280, padding: '4px 4px 2px' }}>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
-        <Text strong style={{ fontSize: token.fontSizeSM, maxWidth: 200 }} ellipsis>
-          {previewChapterTitle || book.metadata.title}
-        </Text>
-        <Text type="secondary" style={{ fontSize: token.fontSizeSM }}>
-          {previewChapterIndex + 1} / {Math.max(1, chapters.length)}
-        </Text>
-      </div>
-      <Slider
-        min={0}
-        max={Math.max(0, chapters.length - 1)}
-        value={previewChapterIndex}
-        onChange={(val) => setScrubIndex(val)}
-        onChangeComplete={(val) => {
-          setScrubIndex(null);
-          navigateToChapter(val);
-        }}
-        tooltip={{ open: false }}
-      />
-    </div>
-  );
-
-  const typographySettingsPopover = (
-    <div style={{ width: 292, padding: 4 }}>
-      <Space direction="vertical" size={16} style={{ width: '100%' }}>
-        {/* Theme Swatches */}
-        <div>
-          <Text type="secondary" style={{ fontSize: token.fontSizeSM, display: 'block', marginBottom: 8 }}>
-            {t('reader.theme')}
-          </Text>
-          <div style={{ display: 'flex', justifyContent: 'space-between', gap: 10 }}>
-            {THEME_LIST.map((themeId) => {
-              const palette = EPUB_THEMES[themeId];
-              const isActive = readerSettings.epubTheme === themeId;
-              return (
-                <Tooltip key={themeId} title={t(`reader.themes.${themeId}`)}>
-                  <button
-                    type="button"
-                    className={`theme-swatch-btn ${isActive ? 'is-active' : ''}`}
-                    onClick={() => setEpubTheme(themeId)}
-                    aria-label={t(`reader.themes.${themeId}`)}
-                    style={{
-                      backgroundColor: palette.swatch,
-                      borderColor: isActive ? token.colorPrimary : palette.border,
-                      color: palette.isDark ? '#F5EFE6' : '#3E2723',
-                      flex: 1,
-                    }}
-                  >
-                    {isActive && <CheckOutlined style={{ fontSize: 13 }} />}
-                  </button>
-                </Tooltip>
-              );
-            })}
-          </div>
-        </div>
-
-        {/* Font Size Stepper + Slider */}
-        <div>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
-            <Text type="secondary" style={{ fontSize: token.fontSizeSM }}>{t('reader.fontSize')}</Text>
-            <Space size={6}>
-              <Button
-                size="small"
-                shape="circle"
-                icon={<MinusOutlined />}
-                onClick={decreaseEpubFontSize}
-                disabled={readerSettings.epubFontSize <= EPUB_FONT_SIZE_MIN}
-              />
-              <Text strong style={{ minWidth: 38, textAlign: 'center', fontSize: token.fontSizeSM }}>
-                {readerSettings.epubFontSize}px
-              </Text>
-              <Button
-                size="small"
-                shape="circle"
-                icon={<PlusOutlined />}
-                onClick={increaseEpubFontSize}
-                disabled={readerSettings.epubFontSize >= EPUB_FONT_SIZE_MAX}
-              />
-            </Space>
-          </div>
-          <Slider
-            min={EPUB_FONT_SIZE_MIN}
-            max={EPUB_FONT_SIZE_MAX}
-            step={EPUB_FONT_SIZE_STEP}
-            value={readerSettings.epubFontSize}
-            onChange={setEpubFontSize}
-          />
-        </div>
-
-        {/* Line Height Segmented Presets */}
-        <div>
-          <Text type="secondary" style={{ fontSize: token.fontSizeSM, display: 'block', marginBottom: 6 }}>
-            {t('reader.lineHeight')}
-          </Text>
-          <Segmented
-            block
-            size="small"
-            value={
-              readerSettings.epubLineHeight <= 1.5
-                ? 1.4
-                : readerSettings.epubLineHeight >= 1.9
-                  ? 2.0
-                  : 1.7
-            }
-            onChange={(val) => setEpubLineHeight(Number(val))}
-            options={[
-              { label: t('reader.lineHeightCompact'), value: 1.4 },
-              { label: t('reader.lineHeightStandard'), value: 1.7 },
-              { label: t('reader.lineHeightRelaxed'), value: 2.0 },
-            ]}
-          />
-        </div>
-
-        {/* Content Width Segmented Presets */}
-        <div>
-          <Text type="secondary" style={{ fontSize: token.fontSizeSM, display: 'block', marginBottom: 6 }}>
-            {t('reader.contentWidth')}
-          </Text>
-          <Segmented
-            block
-            size="small"
-            value={
-              readerSettings.epubContentWidth <= 720
-                ? 680
-                : readerSettings.epubContentWidth >= 940
-                  ? 1020
-                  : 820
-            }
-            onChange={(val) => setEpubContentWidth(Number(val))}
-            options={[
-              { label: t('reader.widthNarrow'), value: 680 },
-              { label: t('reader.widthStandard'), value: 820 },
-              { label: t('reader.widthWide'), value: 1020 },
-            ]}
-          />
-        </div>
-
-        <Button size="small" icon={<UndoOutlined />} onClick={resetReaderSettings} block>
-          {t('reader.resetSettings')}
-        </Button>
-      </Space>
-    </div>
-  );
-
   if (loadError) {
     return (
-      <div style={{ height: '100vh', overflow: 'auto' }}>
+      <div style={{ height: '100vh', width: '100vw', overflow: 'auto', backgroundColor: token.colorBgLayout }}>
         <ReaderErrorDisplay error={loadError} onRetry={handleRetry} onBack={handleClose} />
       </div>
     );
   }
 
   const glassStyle: React.CSSProperties = {
-    backgroundColor: activeTheme.glassBg,
-    border: `1px solid ${activeTheme.glassBorder}`,
-    color: activeTheme.text,
+    backgroundColor: activeSwatch.glassBg,
   };
+
+  const previewChapterIndex = scrubIndex ?? currentChapterIndex;
+  const previewChapterTitle = chapters[previewChapterIndex]?.title || book.metadata.title;
+
+  // SVG progress ring geometry for collapsed control orb
+  const ringRadius = 18;
+  const ringCircumference = 2 * Math.PI * ringRadius;
+  const ringOffset = ringCircumference * (1 - totalProgressPercent / 100);
 
   return (
     <div
-      className={activeTheme.isDark ? 'reader-theme-dark' : undefined}
+      className={activeSwatch.isDark ? 'reader-theme-dark' : undefined}
       style={{
         height: '100vh',
         width: '100vw',
         overflow: 'hidden',
-        backgroundColor: activeTheme.bg,
-        color: activeTheme.text,
+        backgroundColor: token.colorBgLayout,
+        color: token.colorText,
         position: 'relative',
         transition: 'background-color 0.25s ease, color 0.25s ease',
       }}
     >
       <GestureOverlay />
 
-      {/* Top edge hover reveal strip */}
-      <div
-        className="reader-top-hover-zone"
-        onMouseEnter={() => setChromeVisible(true)}
-      />
-
-      {/* Floating Top Glass Capsule */}
-      <header
-        className={`reader-floating-topbar ${activeTheme.isDark ? 'floating-surface-dark' : 'floating-surface'} ${chromeVisible ? '' : 'is-hidden'}`}
-        style={{
-          ...glassStyle,
-          left: isPinnedLayout ? 'calc(50% + 167px)' : '50%',
-        }}
-      >
-        <Tooltip title={t('nav.backToBookshelf')}>
-          <Button
-            type="text"
-            shape="circle"
-            icon={<HomeOutlined />}
-            onClick={handleClose}
-            style={{ color: activeTheme.text }}
-            aria-label={t('nav.backToBookshelf')}
-          />
-        </Tooltip>
-
-        <Text
-          strong
-          style={{
-            flex: 1,
-            textAlign: 'center',
-            overflow: 'hidden',
-            textOverflow: 'ellipsis',
-            whiteSpace: 'nowrap',
-            padding: '0 8px',
-            color: activeTheme.heading,
-          }}
-        >
-          {currentChapter?.title || book.metadata.title}
-        </Text>
-
-        <Space size={6}>
-          {chapters.length > 0 && (
-            <Text style={{ fontSize: token.fontSizeSM, color: activeTheme.textSecondary, whiteSpace: 'nowrap' }}>
-              {totalProgressPercent}%
-            </Text>
-          )}
-          <GestureIndicator
-            onClick={() => {
-              updateGestureSettings({ enabled: !gestureSettings.enabled });
-            }}
-          />
-        </Space>
-      </header>
-
-      {/* Floating Overlay / Pinnable TOC Panel */}
-      <AnimatePresence>
-        {readerSettings.tocVisible && !isPinnedLayout && (
-          <motion.div
-            key="epub-toc-scrim"
-            className="reader-toc-scrim"
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            transition={{ duration: 0.18 }}
-            onClick={() => setTocVisible(false)}
-          />
-        )}
-        {readerSettings.tocVisible && (
-          <motion.aside
-            key="epub-toc-panel"
-            className={`reader-floating-toc ${activeTheme.isDark ? 'floating-surface-dark' : 'floating-surface'}`}
-            style={glassStyle}
-            initial={{ opacity: 0, x: -24, scale: 0.98 }}
-            animate={{ opacity: 1, x: 0, scale: 1 }}
-            exit={{ opacity: 0, x: -24, scale: 0.98 }}
-            transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
-          >
-            <TableOfContents
-              chapters={tableOfContents}
-              currentChapterId={currentTocId}
-              onSelect={handleTocSelect}
-              onClose={() => setTocVisible(false)}
-              pinned={readerSettings.tocPinned}
-              canPin={isWideDesktop}
-              onTogglePin={() => setTocPinned(!readerSettings.tocPinned)}
-              isDark={activeTheme.isDark}
-            />
-          </motion.aside>
-        )}
-      </AnimatePresence>
-
-      {/* Full-Viewport Reading Canvas */}
+      {/* Full-Viewport Reading Canvas (ALWAYS 100vw x 100vh, floating widgets render above it) */}
       <main
         ref={scrollContainerRef}
         data-gesture-scrollable
         style={{
           height: '100%',
+          width: '100%',
           overflow: 'auto',
-          paddingLeft: isPinnedLayout ? 348 : 0,
-          transition: 'padding-left 0.22s ease',
         }}
       >
         {loading ? (
@@ -1029,7 +813,7 @@ export const BookReader: React.FC<BookReaderProps> = ({ book, onClose }) => {
             style={{
               maxWidth: readerSettings.epubContentWidth,
               margin: '0 auto',
-              padding: '88px 24px 110px',
+              padding: '72px 28px 110px',
             }}
           >
             <Skeleton active paragraph={{ rows: 12 }} />
@@ -1039,22 +823,26 @@ export const BookReader: React.FC<BookReaderProps> = ({ book, onClose }) => {
             style={{
               maxWidth: readerSettings.epubContentWidth,
               margin: '0 auto',
-              padding: '84px 28px 120px',
+              padding: '64px 28px 112px',
             }}
           >
             <Title
               level={2}
               style={{
                 textAlign: 'center',
-                marginBottom: token.marginXL,
-                color: activeTheme.heading,
+                fontSize: Math.round(readerSettings.epubFontSize * 1.6),
+                lineHeight: 1.35,
+                letterSpacing: '-0.015em',
+                marginBottom: token.marginLG,
+                color: token.colorTextHeading,
               }}
             >
               {currentChapter.title}
             </Title>
 
-            <Divider style={{ borderColor: activeTheme.borderSecondary }} />
+            <Divider />
 
+            {/* Inherits all --antd-* CSS variables natively from nested ConfigProvider */}
             <div
               ref={chapterContentRef}
               className="chapter-content"
@@ -1063,54 +851,20 @@ export const BookReader: React.FC<BookReaderProps> = ({ book, onClose }) => {
               style={{
                 fontSize: readerSettings.epubFontSize,
                 lineHeight: readerSettings.epubLineHeight,
-                color: activeTheme.text,
+                color: token.colorText,
                 userSelect: 'text',
                 WebkitUserSelect: 'text',
                 MozUserSelect: 'text',
                 msUserSelect: 'text',
-                '--antd-color-text': activeTheme.text,
-                '--antd-color-text-secondary': activeTheme.textSecondary,
-                '--antd-color-text-heading': activeTheme.heading,
-                '--antd-color-border': activeTheme.border,
-                '--antd-color-border-secondary': activeTheme.borderSecondary,
-                '--antd-color-bg-container': activeTheme.surface,
-                '--antd-color-bg-elevated': activeTheme.surface,
-                '--antd-color-fill': activeTheme.fill,
-                '--antd-color-fill-secondary': activeTheme.fillSecondary,
-                '--antd-color-fill-alter': activeTheme.fillAlter,
-                '--antd-color-primary': token.colorPrimary,
-                '--antd-border-radius': `${token.borderRadius}px`,
-                '--antd-border-radius-lg': `${token.borderRadiusLG}px`,
-                '--antd-border-radius-sm': `${token.borderRadiusSM}px`,
-                '--antd-font-family': token.fontFamily,
-                '--antd-font-family-code': token.fontFamilyCode,
-                '--antd-font-size': `${Math.max(12, readerSettings.epubFontSize - 2)}px`,
-                '--antd-font-size-lg': `${readerSettings.epubFontSize}px`,
-                '--antd-font-size-sm': `${Math.max(11, readerSettings.epubFontSize - 4)}px`,
-                '--antd-line-height': readerSettings.epubLineHeight,
-                '--antd-line-height-lg': readerSettings.epubLineHeight,
-                '--antd-line-height-sm': readerSettings.epubLineHeight,
-                '--antd-margin-xs': `${token.marginXS}px`,
-                '--antd-margin-sm': `${token.marginSM}px`,
-                '--antd-margin': `${token.margin}px`,
-                '--antd-margin-md': `${token.marginMD}px`,
-                '--antd-margin-lg': `${token.marginLG}px`,
-                '--antd-margin-xl': `${token.marginXL}px`,
-                '--antd-padding-xs': `${token.paddingXS}px`,
-                '--antd-padding-sm': `${token.paddingSM}px`,
-                '--antd-padding': `${token.padding}px`,
-                '--antd-padding-md': `${token.paddingMD}px`,
-                '--antd-padding-lg': `${token.paddingLG}px`,
-                '--antd-padding-xl': `${token.paddingXL}px`,
-              } as React.CSSProperties}
+              }}
             />
 
-            {/* End-of-chapter inline quick navigation */}
+            {/* End-of-chapter quick pagination */}
             <div
               style={{
                 marginTop: token.marginXL * 2,
                 paddingTop: token.paddingLG,
-                borderTop: `1px solid ${activeTheme.borderSecondary}`,
+                borderTop: `1px solid ${token.colorBorderSecondary}`,
                 display: 'flex',
                 justifyContent: 'space-between',
                 alignItems: 'center',
@@ -1144,107 +898,391 @@ export const BookReader: React.FC<BookReaderProps> = ({ book, onClose }) => {
         )}
       </main>
 
-      {/* Floating Bottom Interactive Control Dock */}
-      {!loading && chapters.length > 0 && (
-        <nav
-          aria-label={t('reader.controls')}
-          className={`reader-floating-dock ${activeTheme.isDark ? 'floating-surface-dark' : 'floating-surface'} ${chromeVisible ? '' : 'is-quiet'}`}
-          style={{
-            ...glassStyle,
-            left: isPinnedLayout ? 'calc(50% + 167px)' : '50%',
-          }}
-        >
-          <Tooltip title={`${t('reader.toc')} ([)`}>
-            <Button
-              type={readerSettings.tocVisible ? 'primary' : 'text'}
-              shape="circle"
-              size="small"
-              icon={<MenuOutlined />}
-              onClick={toggleTocVisible}
-              style={!readerSettings.tocVisible ? { color: activeTheme.text } : undefined}
-              aria-label={t('reader.toc')}
-            />
-          </Tooltip>
-
-          <Divider orientation="vertical" style={{ margin: '0 2px', borderColor: activeTheme.border }} />
-
-          <Tooltip title={`${t('reader.previous')} (←)`}>
-            <Button
-              type="text"
-              shape="circle"
-              size="small"
-              icon={<LeftOutlined />}
-              onClick={goToPrevious}
-              disabled={currentChapterIndex === 0}
-              style={{ color: activeTheme.text }}
-              aria-label={t('reader.previous')}
-            />
-          </Tooltip>
-
-          {/* Interactive Chapter Progress Scrubber Pill */}
-          <Popover
-            content={scrubberPopoverContent}
-            trigger="click"
-            placement="top"
-          >
-            <Button
-              type="text"
-              size="small"
-              style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: 8,
-                padding: '0 10px',
-                borderRadius: 999,
-                color: activeTheme.text,
-              }}
-            >
-              <span style={{ fontSize: token.fontSizeSM, fontWeight: 500, whiteSpace: 'nowrap' }}>
-                {currentChapterIndex + 1} / {chapters.length}
-              </span>
-              <Progress
-                percent={totalProgressPercent}
-                size="small"
-                style={{ width: 52, margin: 0 }}
-                showInfo={false}
-                strokeColor={token.colorPrimary}
-              />
-            </Button>
-          </Popover>
-
-          <Tooltip title={`${t('reader.next')} (→)`}>
-            <Button
-              type="text"
-              shape="circle"
-              size="small"
-              icon={<RightOutlined />}
-              onClick={goToNext}
-              disabled={currentChapterIndex === chapters.length - 1}
-              style={{ color: activeTheme.text }}
-              aria-label={t('reader.next')}
-            />
-          </Tooltip>
-
-          <Divider orientation="vertical" style={{ margin: '0 2px', borderColor: activeTheme.border }} />
-
-          <Popover
-            content={typographySettingsPopover}
-            title={t('reader.displaySettings')}
-            trigger="click"
-            placement="topRight"
-          >
-            <Tooltip title={t('reader.displaySettings')}>
-              <Button
-                type="text"
-                shape="circle"
-                size="small"
-                icon={<FontSizeOutlined />}
-                style={{ color: activeTheme.text }}
-                aria-label={t('reader.displaySettings')}
-              />
+      {/* Floating Widget 1: Draggable 3-Mode Table of Contents */}
+      {!loading && (
+        <FloatingWidget
+          id="epub-toc"
+          ariaLabel={t('reader.toc')}
+          mode={readerSettings.tocWidget.mode}
+          onModeChange={setTocWidgetMode}
+          xRatio={readerSettings.tocWidget.xRatio}
+          yRatio={readerSettings.tocWidget.yRatio}
+          defaultAnchor={{ xRatio: 0, yRatio: 0 }}
+          onPositionChange={setTocWidgetPosition}
+          zIndex={activeWidget === 'toc' ? 145 : 140}
+          onBringToFront={() => setActiveWidget('toc')}
+          isDark={activeSwatch.isDark}
+          glassStyle={glassStyle}
+          quiet={isQuietReading}
+          renderCollapsed={() => (
+            <Tooltip title={`${t('reader.toc')} ([) · ${t('reader.dragToMove')}`} placement="right">
+              <button
+                type="button"
+                className="floating-orb-btn"
+                aria-label={t('reader.toc')}
+                onClick={() => setTocWidgetMode('full')}
+              >
+                <MenuOutlined style={{ fontSize: 15, color: token.colorText }} />
+              </button>
             </Tooltip>
-          </Popover>
-        </nav>
+          )}
+          renderMinimal={({ dragHandleProps, modeControls }) => (
+            <div className="floating-minimal-pill">
+              <FloatingDragGrip dragHandleProps={dragHandleProps} />
+              <MenuOutlined style={{ fontSize: 13, color: token.colorPrimary, flexShrink: 0 }} />
+              <Text
+                strong
+                ellipsis
+                style={{
+                  maxWidth: 168,
+                  fontSize: 13,
+                  cursor: 'pointer',
+                }}
+                onClick={() => setTocWidgetMode('full')}
+              >
+                {currentChapter?.title || book.metadata.title}
+              </Text>
+              <Divider orientation="vertical" style={{ margin: '0 2px' }} />
+              {modeControls}
+            </div>
+          )}
+          renderFull={({ dragHandleProps, modeControls }) => (
+            <div className="floating-toc-card">
+              <TableOfContents
+                chapters={tableOfContents}
+                currentChapterId={currentTocId}
+                onSelect={handleTocSelect}
+                dragHandleProps={dragHandleProps}
+                headerExtra={modeControls}
+              />
+            </div>
+          )}
+        />
+      )}
+
+      {/* Floating Widget 2: Draggable 3-Mode Reading Control Panel */}
+      {!loading && chapters.length > 0 && (
+        <FloatingWidget
+          id="epub-controls"
+          ariaLabel={t('reader.controls')}
+          mode={readerSettings.controlWidget.mode}
+          onModeChange={setControlWidgetMode}
+          xRatio={readerSettings.controlWidget.xRatio}
+          yRatio={readerSettings.controlWidget.yRatio}
+          defaultAnchor={{ xRatio: 0.5, yRatio: 1 }}
+          onPositionChange={setControlWidgetPosition}
+          zIndex={activeWidget === 'control' ? 145 : 140}
+          onBringToFront={() => setActiveWidget('control')}
+          isDark={activeSwatch.isDark}
+          glassStyle={glassStyle}
+          quiet={isQuietReading}
+          renderCollapsed={() => (
+            <Tooltip title={`${t('reader.controls')} · ${t('reader.dragToMove')}`} placement="top">
+              <button
+                type="button"
+                className="floating-orb-btn floating-orb-progress"
+                aria-label={t('reader.controls')}
+                onClick={() => setControlWidgetMode('minimal')}
+              >
+                <svg width="44" height="44" viewBox="0 0 44 44" aria-hidden="true">
+                  <circle
+                    cx="22"
+                    cy="22"
+                    r={ringRadius}
+                    fill="none"
+                    stroke={token.colorBorderSecondary}
+                    strokeWidth="2.5"
+                  />
+                  <circle
+                    cx="22"
+                    cy="22"
+                    r={ringRadius}
+                    fill="none"
+                    stroke={token.colorPrimary}
+                    strokeWidth="2.5"
+                    strokeLinecap="round"
+                    strokeDasharray={ringCircumference}
+                    strokeDashoffset={ringOffset}
+                    transform="rotate(-90 22 22)"
+                  />
+                </svg>
+                <span className="floating-orb-label tabular-nums" style={{ color: token.colorText }}>
+                  {totalProgressPercent}%
+                </span>
+              </button>
+            </Tooltip>
+          )}
+          renderMinimal={({ dragHandleProps, modeControls }) => (
+            <div className="floating-minimal-pill">
+              <FloatingDragGrip dragHandleProps={dragHandleProps} />
+
+              <Tooltip title={t('nav.backToBookshelf')}>
+                <Button
+                  type="text"
+                  size="small"
+                  shape="circle"
+                  icon={<HomeOutlined />}
+                  onClick={handleClose}
+                  aria-label={t('nav.backToBookshelf')}
+                />
+              </Tooltip>
+
+              <Divider orientation="vertical" style={{ margin: '0 2px' }} />
+
+              <Tooltip title={`${t('reader.previous')} (←)`}>
+                <Button
+                  type="text"
+                  size="small"
+                  shape="circle"
+                  icon={<LeftOutlined />}
+                  onClick={goToPrevious}
+                  disabled={currentChapterIndex === 0}
+                  aria-label={t('reader.previous')}
+                />
+              </Tooltip>
+
+              <Text
+                strong
+                className="tabular-nums"
+                style={{ fontSize: 12, padding: '0 4px', whiteSpace: 'nowrap', cursor: 'pointer' }}
+                onClick={() => setControlWidgetMode('full')}
+              >
+                {currentChapterIndex + 1}/{chapters.length} · {totalProgressPercent}%
+              </Text>
+
+              <Tooltip title={`${t('reader.next')} (→)`}>
+                <Button
+                  type="text"
+                  size="small"
+                  shape="circle"
+                  icon={<RightOutlined />}
+                  onClick={goToNext}
+                  disabled={currentChapterIndex === chapters.length - 1}
+                  aria-label={t('reader.next')}
+                />
+              </Tooltip>
+
+              <Divider orientation="vertical" style={{ margin: '0 2px' }} />
+
+              {modeControls}
+            </div>
+          )}
+          renderFull={({ dragHandleProps, modeControls }) => (
+            <div className="floating-control-card">
+              {/* Draggable Card Header */}
+              <div
+                {...dragHandleProps}
+                className="floating-card-header"
+                style={{
+                  ...dragHandleProps.style,
+                  borderBottom: `1px solid ${token.colorBorderSecondary}`,
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0, flex: 1 }}>
+                  <FloatingDragGrip dragHandleProps={dragHandleProps} />
+                  <Tooltip title={t('nav.backToBookshelf')}>
+                    <Button
+                      type="text"
+                      size="small"
+                      shape="circle"
+                      icon={<HomeOutlined />}
+                      onClick={handleClose}
+                      aria-label={t('nav.backToBookshelf')}
+                    />
+                  </Tooltip>
+                  <Text strong ellipsis style={{ fontSize: 13 }}>
+                    {book.metadata.title}
+                  </Text>
+                </div>
+                {modeControls}
+              </div>
+
+              {/* Card Body */}
+              <div className="floating-card-body">
+                {/* Chapter Progress Scrubber */}
+                <div>
+                  <div className="floating-section-row">
+                    <Text ellipsis style={{ fontSize: 12, maxWidth: 230, color: token.colorTextSecondary }}>
+                      {previewChapterTitle}
+                    </Text>
+                    <Text strong className="tabular-nums" style={{ fontSize: 12 }}>
+                      {previewChapterIndex + 1} / {chapters.length} ({totalProgressPercent}%)
+                    </Text>
+                  </div>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 4 }}>
+                    <Button
+                      size="small"
+                      shape="circle"
+                      icon={<LeftOutlined />}
+                      onClick={goToPrevious}
+                      disabled={currentChapterIndex === 0}
+                      aria-label={t('reader.previous')}
+                    />
+                    <Slider
+                      min={0}
+                      max={Math.max(0, chapters.length - 1)}
+                      value={previewChapterIndex}
+                      onChange={(val) => setScrubIndex(val)}
+                      onChangeComplete={(val) => {
+                        setScrubIndex(null);
+                        navigateToChapter(val);
+                      }}
+                      tooltip={{ open: false }}
+                      style={{ flex: 1, margin: '4px 6px' }}
+                    />
+                    <Button
+                      size="small"
+                      shape="circle"
+                      icon={<RightOutlined />}
+                      onClick={goToNext}
+                      disabled={currentChapterIndex === chapters.length - 1}
+                      aria-label={t('reader.next')}
+                    />
+                  </div>
+                </div>
+
+                <Divider style={{ margin: '2px 0' }} />
+
+                {/* Theme Swatches */}
+                <div>
+                  <Text type="secondary" style={{ fontSize: 12, display: 'block', marginBottom: 8 }}>
+                    {t('reader.theme')}
+                  </Text>
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 8 }}>
+                    {THEME_LIST.map((themeId) => {
+                      const sw = READER_THEME_SWATCHES[themeId];
+                      const isActive = readerSettings.epubTheme === themeId;
+                      return (
+                        <button
+                          key={themeId}
+                          type="button"
+                          className={`theme-swatch-btn ${isActive ? 'is-active' : ''}`}
+                          onClick={() => setEpubTheme(themeId)}
+                          style={{
+                            backgroundColor: sw.bg,
+                            borderColor: isActive ? token.colorPrimary : sw.border,
+                            color: sw.text,
+                          }}
+                        >
+                          {isActive && <CheckOutlined style={{ fontSize: 11 }} />}
+                          <span>{t(`reader.themes.${themeId}`)}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Font Size Stepper + Slider */}
+                <div>
+                  <div className="floating-section-row">
+                    <Text type="secondary" style={{ fontSize: 12 }}>
+                      {t('reader.fontSize')}
+                    </Text>
+                    <Space size={6}>
+                      <Button
+                        size="small"
+                        shape="circle"
+                        icon={<MinusOutlined />}
+                        onClick={decreaseEpubFontSize}
+                        disabled={readerSettings.epubFontSize <= EPUB_FONT_SIZE_MIN}
+                      />
+                      <Text strong className="tabular-nums" style={{ minWidth: 38, textAlign: 'center', fontSize: 12 }}>
+                        {readerSettings.epubFontSize}px
+                      </Text>
+                      <Button
+                        size="small"
+                        shape="circle"
+                        icon={<PlusOutlined />}
+                        onClick={increaseEpubFontSize}
+                        disabled={readerSettings.epubFontSize >= EPUB_FONT_SIZE_MAX}
+                      />
+                    </Space>
+                  </div>
+                  <Slider
+                    min={EPUB_FONT_SIZE_MIN}
+                    max={EPUB_FONT_SIZE_MAX}
+                    step={EPUB_FONT_SIZE_STEP}
+                    value={readerSettings.epubFontSize}
+                    onChange={setEpubFontSize}
+                    style={{ margin: '6px 4px 2px' }}
+                  />
+                </div>
+
+                {/* Line Height & Content Width side-by-side */}
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+                  <div>
+                    <Text type="secondary" style={{ fontSize: 12, display: 'block', marginBottom: 6 }}>
+                      {t('reader.lineHeight')}
+                    </Text>
+                    <Segmented
+                      block
+                      size="small"
+                      value={
+                        readerSettings.epubLineHeight <= 1.5
+                          ? 1.4
+                          : readerSettings.epubLineHeight >= 1.9
+                            ? 2.0
+                            : 1.7
+                      }
+                      onChange={(val) => setEpubLineHeight(Number(val))}
+                      options={[
+                        { label: t('reader.lineHeightCompact'), value: 1.4 },
+                        { label: t('reader.lineHeightStandard'), value: 1.7 },
+                        { label: t('reader.lineHeightRelaxed'), value: 2.0 },
+                      ]}
+                    />
+                  </div>
+                  <div>
+                    <Text type="secondary" style={{ fontSize: 12, display: 'block', marginBottom: 6 }}>
+                      {t('reader.contentWidth')}
+                    </Text>
+                    <Segmented
+                      block
+                      size="small"
+                      value={
+                        readerSettings.epubContentWidth <= 720
+                          ? 680
+                          : readerSettings.epubContentWidth >= 940
+                            ? 1020
+                            : 820
+                      }
+                      onChange={(val) => setEpubContentWidth(Number(val))}
+                      options={[
+                        { label: t('reader.widthNarrow'), value: 680 },
+                        { label: t('reader.widthStandard'), value: 820 },
+                        { label: t('reader.widthWide'), value: 1020 },
+                      ]}
+                    />
+                  </div>
+                </div>
+
+                <Divider style={{ margin: '2px 0' }} />
+
+                {/* Utility Footer */}
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                  <GestureIndicator
+                    onClick={() => {
+                      updateGestureSettings({ enabled: !gestureSettings.enabled });
+                    }}
+                  />
+                  <Space size={6}>
+                    <Tooltip title={t('reader.resetWidgetPositions')}>
+                      <Button
+                        size="small"
+                        icon={<AimOutlined />}
+                        onClick={resetFloatingPositions}
+                        aria-label={t('reader.resetWidgetPositions')}
+                      />
+                    </Tooltip>
+                    <Button size="small" icon={<UndoOutlined />} onClick={resetReaderSettings}>
+                      {t('reader.resetSettings')}
+                    </Button>
+                  </Space>
+                </div>
+              </div>
+            </div>
+          )}
+        />
       )}
     </div>
   );
