@@ -12,6 +12,7 @@ import {
   Divider,
   Empty,
   Segmented,
+  Switch,
   theme,
   Tree,
 } from 'antd';
@@ -61,7 +62,6 @@ import {
   PDF_SCALE_STEP,
   clampPdfScale,
   type EpubThemeId,
-  type PdfColorMode,
   type PdfScanEnhanceMode,
 } from '../stores/readerSettingsStore';
 import { READER_THEME_SWATCHES } from '../theme/appTheme';
@@ -2063,21 +2063,18 @@ export const PdfReader: React.FC<PdfReaderProps> = ({ book, onClose }) => {
                   </div>
                 </div>
 
-                {/* PDF Eye-Care & Scanned PDF Enhancement */}
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-                  <div>
-                    <Text type="secondary" style={{ fontSize: 12, display: 'block', marginBottom: 6 }}>
+                  <div className="floating-section-row">
+                    <Text type="secondary" style={{ fontSize: 12 }}>
                       {t('reader.pdfEyeCare')}
                     </Text>
-                    <Segmented
-                      block
+                    <Switch
                       size="small"
-                      value={readerSettings.pdfColorMode}
-                      onChange={(val) => setPdfColorMode(val as PdfColorMode)}
-                      options={[
-                        { label: t('reader.pdfColorTheme'), value: 'theme' },
-                        { label: t('reader.pdfColorOriginal'), value: 'original' },
-                      ]}
+                      checked={readerSettings.pdfColorMode === 'theme'}
+                      onChange={(checked) => setPdfColorMode(checked ? 'theme' : 'original')}
+                      checkedChildren={t('reader.pdfColorTheme')}
+                      unCheckedChildren={t('reader.pdfColorOriginal')}
+                      aria-label={t('reader.pdfEyeCare')}
                     />
                   </div>
                   {readerSettings.pdfColorMode === 'theme' && (
