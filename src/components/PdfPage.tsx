@@ -1,6 +1,11 @@
 import React, { useRef, useEffect, useLayoutEffect, useState, useCallback } from 'react';
-import { Button, Spin, Typography, theme as antdTheme } from 'antd';
-import { ReloadOutlined } from '@ant-design/icons';
+import { Button, Spin, Tooltip, Typography, theme as antdTheme } from 'antd';
+import {
+  ReloadOutlined,
+  RetweetOutlined,
+  RotateRightOutlined,
+  UndoOutlined,
+} from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
 import type { RenderTask } from 'pdfjs-dist';
 import * as pdfjsLib from 'pdfjs-dist';
@@ -16,8 +21,9 @@ import type {
   PdfColorMode,
   PdfScanEnhanceMode,
 } from '../stores/readerSettingsStore';
-import type { PdfViewport } from '../types/pdf';
+import type { PdfPageRotation, PdfViewport } from '../types/pdf';
 import { applyPdfEyeCareToCanvas } from '../utils/pdfImageProcessor';
+import { normalizePdfRotation, type PdfRotationDelta } from '../utils/pdfPageRotation';
 
 const { Text } = Typography;
 
@@ -68,12 +74,25 @@ function releaseCanvasEl(canvas: HTMLCanvasElement | null): void {
   }
 }
 
+function buildRenderKey(
+  scale: number,
+  pixelRatio: number,
+  rotation: PdfPageRotation
+): string {
+  return `${scale.toFixed(3)}@${pixelRatio.toFixed(2)}@r${rotation}`;
+}
+
+function buildTextLayerKey(scale: number, rotation: PdfPageRotation): string {
+  return `${scale.toFixed(3)}@r${rotation}`;
+}
+
 interface PdfPageProps {
   pageNumber: number;
   width: number;
   height: number;
   baseWidth: number;
   baseHeight: number;
+  rotation: PdfPageRotation;
   renderScale: number;
   isZooming: boolean;
   renderMode: PdfPageRenderMode;
@@ -86,6 +105,8 @@ interface PdfPageProps {
   pdfScanEnhance: PdfScanEnhanceMode;
   onViewportResolved?: (pageNumber: number, viewport: PdfViewport) => void;
   onRenderError?: (pageNumber: number, error: Error) => void;
+  onRotatePage?: (pageNumber: number, delta: PdfRotationDelta) => void;
+  onResetPageRotation?: (pageNumber: number) => void;
 }
 
 export const PdfPage: React.FC<PdfPageProps> = React.memo(({
@@ -94,6 +115,7 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(({
   height,
   baseWidth,
   baseHeight,
+  rotation,
   renderScale,
   isZooming,
   renderMode,
@@ -106,6 +128,8 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(({
   pdfScanEnhance,
   onViewportResolved,
   onRenderError,
+  onRotatePage,
+  onResetPageRotation,
 }) => {
   const { t } = useTranslation();
   const { token } = antdTheme.useToken();
@@ -116,7 +140,8 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(({
   const renderSeqRef = useRef(0);
   const renderedKeyRef = useRef<string | null>(null);
   const hasBitmapRef = useRef(false);
-  const textLayerScaleRef = useRef<number | null>(null);
+  const paintedRotationRef = useRef<PdfPageRotation | null>(null);
+  const textLayerKeyRef = useRef<string | null>(null);
   const appliedEyeCareRef = useRef<EyeCareSignature | null>(null);
 
   const eyeCareRef = useRef<EyeCareSignature>({
@@ -132,6 +157,7 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(({
 
   const [hasPainted, setHasPainted] = useState(false);
   const [paintedScale, setPaintedScale] = useState<number | null>(null);
+  const [paintedRotation, setPaintedRotation] = useState<PdfPageRotation | null>(null);
   const [isRendering, setIsRendering] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [retryToken, setRetryToken] = useState(0);
@@ -143,6 +169,7 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(({
     if (renderMode === 'release') {
       setHasPainted(false);
       setPaintedScale(null);
+      setPaintedRotation(null);
       setIsRendering(false);
       setErrorMessage(null);
     }
@@ -150,8 +177,10 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(({
 
   const handleRetry = useCallback(() => {
     renderedKeyRef.current = null;
+    paintedRotationRef.current = null;
     setPaintedScale(null);
-    textLayerScaleRef.current = null;
+    setPaintedRotation(null);
+    textLayerKeyRef.current = null;
     appliedEyeCareRef.current = null;
     setErrorMessage(null);
     setRetryToken((prev) => prev + 1);
@@ -159,13 +188,20 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(({
 
   /** Paints raw source canvas onto the visible display canvas and applies eye-care / scan-enhance */
   const paintFromRawCanvas = useCallback(
-    (source: HTMLCanvasElement, eyeCare: EyeCareSignature, scale: number): boolean => {
+    (
+      source: HTMLCanvasElement,
+      eyeCare: EyeCareSignature,
+      scale: number,
+      rot: PdfPageRotation
+    ): boolean => {
       if (!isMountedRef.current) return false;
       const displayCanvas = canvasRef.current;
       if (!displayCanvas || source.width === 0 || source.height === 0) return false;
 
       displayCanvas.width = source.width;
       displayCanvas.height = source.height;
+      displayCanvas.style.transform = '';
+      displayCanvas.style.opacity = '1';
 
       const ctx = displayCanvas.getContext('2d', { willReadFrequently: true });
       if (!ctx) return false;
@@ -176,8 +212,10 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(({
 
       applyPdfEyeCareToCanvas(displayCanvas, eyeCare);
       hasBitmapRef.current = true;
+      paintedRotationRef.current = rot;
       appliedEyeCareRef.current = { ...eyeCare };
       setPaintedScale(scale);
+      setPaintedRotation(rot);
       setHasPainted(true);
       return true;
     },
@@ -199,7 +237,8 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(({
         textLayerEl.innerHTML = '';
       }
       renderedKeyRef.current = null;
-      textLayerScaleRef.current = null;
+      paintedRotationRef.current = null;
+      textLayerKeyRef.current = null;
       appliedEyeCareRef.current = null;
       hasBitmapRef.current = false;
     };
@@ -209,17 +248,42 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(({
   useLayoutEffect(() => {
     if (renderMode !== 'release') return;
     renderSeqRef.current += 1;
-    releaseCanvasEl(canvasRef.current);
+    const canvas = canvasRef.current;
+    releaseCanvasEl(canvas);
+    if (canvas) {
+      canvas.style.transform = '';
+      canvas.style.opacity = '1';
+    }
     const textLayerEl = textLayerRef.current;
     if (textLayerEl && textLayerEl.childNodes.length > 0) {
       textLayerEl.innerHTML = '';
     }
     renderedKeyRef.current = null;
-    textLayerScaleRef.current = null;
+    paintedRotationRef.current = null;
+    textLayerKeyRef.current = null;
     appliedEyeCareRef.current = null;
     hasBitmapRef.current = false;
     setPaintedScale(null);
+    setPaintedRotation(null);
   }, [renderMode]);
+
+  // Provide instant 0ms visual feedback on 180° flip and avoid stretched artifacts on 90°/270°
+  // while PDF.js renders the rotated bitmap and TextLayer in the background.
+  useLayoutEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas || !hasBitmapRef.current || paintedRotationRef.current === null) return;
+    const delta = (((rotation - paintedRotationRef.current) % 360) + 360) % 360;
+    if (delta === 180) {
+      canvas.style.transform = 'rotate(180deg)';
+      canvas.style.opacity = '1';
+    } else if (delta === 90 || delta === 270) {
+      canvas.style.transform = '';
+      canvas.style.opacity = '0';
+    } else {
+      canvas.style.transform = '';
+      canvas.style.opacity = '1';
+    }
+  }, [rotation]);
 
   // Main viewport-gated, race-safe PDF.js render & TextLayer lifecycle
   useEffect(() => {
@@ -236,17 +300,18 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(({
     const cssWidth = baseWidth * renderScale;
     const cssHeight = baseHeight * renderScale;
     const pixelRatio = computeEffectivePixelRatio(cssWidth, cssHeight);
-    const targetKey = `${renderScale.toFixed(3)}@${pixelRatio.toFixed(2)}`;
+    const targetKey = buildRenderKey(renderScale, pixelRatio, rotation);
+    const targetTextKey = buildTextLayerKey(renderScale, rotation);
 
-    const cachedEntry = pageCache?.get(pageNumber, renderScale, pixelRatio) ?? null;
+    const cachedEntry = pageCache?.get(pageNumber, renderScale, pixelRatio, rotation) ?? null;
 
-    // Fast-path 1: already painted at exact resolution & current eye-care settings
+    // Fast-path 1: already painted at exact resolution, rotation & current eye-care settings
     if (
       renderedKeyRef.current === targetKey &&
       hasBitmapRef.current &&
       sameEyeCare(appliedEyeCareRef.current, eyeCareRef.current)
     ) {
-      if (isScrolling || textLayerScaleRef.current === renderScale) {
+      if (isScrolling || textLayerKeyRef.current === targetTextKey) {
         return;
       }
     }
@@ -256,7 +321,7 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(({
       let cancelled = false;
       const rafId = requestAnimationFrame(() => {
         if (cancelled || !isMountedRef.current) return;
-        if (paintFromRawCanvas(cachedEntry.canvas, eyeCareRef.current, renderScale)) {
+        if (paintFromRawCanvas(cachedEntry.canvas, eyeCareRef.current, renderScale, rotation)) {
           renderedKeyRef.current = targetKey;
           setIsRendering(false);
           setErrorMessage(null);
@@ -319,42 +384,58 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(({
               throw new Error(`Page ${pageNumber} not found in PDF document`);
             }
 
-            const baseViewport = page.getViewport({ scale: 1 });
+            const intrinsicViewport = page.getViewport({ scale: 1 });
+            const effectiveRotation = normalizePdfRotation((page.rotate || 0) + rotation);
+            const effectiveBaseViewport = page.getViewport({
+              scale: 1,
+              rotation: effectiveRotation,
+            });
             if (
               !isStale() &&
-              (Math.abs(baseViewport.width - baseWidth) > 0.5 ||
-                Math.abs(baseViewport.height - baseHeight) > 0.5)
+              (Math.abs(effectiveBaseViewport.width - baseWidth) > 0.5 ||
+                Math.abs(effectiveBaseViewport.height - baseHeight) > 0.5)
             ) {
               onViewportResolved?.(pageNumber, {
-                width: baseViewport.width,
-                height: baseViewport.height,
-                rotation: baseViewport.rotation,
+                width: intrinsicViewport.width,
+                height: intrinsicViewport.height,
+                rotation: intrinsicViewport.rotation,
                 scale: 1.0,
               });
             }
 
-            const viewport = page.getViewport({ scale: renderScale });
+            const viewport = page.getViewport({
+              scale: renderScale,
+              rotation: effectiveRotation,
+            });
             const actualCssWidth = viewport.width;
             const actualCssHeight = viewport.height;
             const actualPixelRatio = computeEffectivePixelRatio(actualCssWidth, actualCssHeight);
-            const actualKey = `${renderScale.toFixed(3)}@${actualPixelRatio.toFixed(2)}`;
+            const actualKey = buildRenderKey(renderScale, actualPixelRatio, rotation);
 
-            // Render bitmap if not already painted at this exact resolution
+            // Render bitmap if not already painted at this exact resolution & rotation
             if (
               renderedKeyRef.current !== actualKey ||
               !hasBitmapRef.current ||
               !sameEyeCare(appliedEyeCareRef.current, eyeCareRef.current)
             ) {
-              const latestCached = pageCache?.get(pageNumber, renderScale, actualPixelRatio);
+              const latestCached = pageCache?.get(
+                pageNumber,
+                renderScale,
+                actualPixelRatio,
+                rotation
+              );
               if (latestCached) {
-                if (!isStale() && paintFromRawCanvas(latestCached.canvas, eyeCareRef.current, renderScale)) {
+                if (
+                  !isStale() &&
+                  paintFromRawCanvas(latestCached.canvas, eyeCareRef.current, renderScale, rotation)
+                ) {
                   renderedKeyRef.current = actualKey;
                 }
               } else {
                 const physicalWidth = Math.max(1, Math.floor(actualCssWidth * actualPixelRatio));
                 const physicalHeight = Math.max(1, Math.floor(actualCssHeight * actualPixelRatio));
 
-                // Render into an offscreen scratch canvas so zoom re-renders swap atomically without flicker
+                // Render into an offscreen scratch canvas so zoom/rotation re-renders swap atomically without flicker
                 scratchCanvas = document.createElement('canvas');
                 scratchCanvas.width = physicalWidth;
                 scratchCanvas.height = physicalHeight;
@@ -388,13 +469,14 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(({
                     actualPixelRatio,
                     scratchCanvas,
                     actualCssWidth,
-                    actualCssHeight
+                    actualCssHeight,
+                    rotation
                   );
                 }
 
                 if (isStale()) return;
 
-                if (paintFromRawCanvas(scratchCanvas, eyeCareRef.current, renderScale)) {
+                if (paintFromRawCanvas(scratchCanvas, eyeCareRef.current, renderScale, rotation)) {
                   renderedKeyRef.current = actualKey;
                 }
               }
@@ -406,7 +488,7 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(({
 
             // Build selectable TextLayer only when scrolling has settled
             const textLayerEl = textLayerRef.current;
-            if (!isStale() && textLayerEl && !isScrolling && textLayerScaleRef.current !== renderScale) {
+            if (!isStale() && textLayerEl && !isScrolling && textLayerKeyRef.current !== targetTextKey) {
               textLayerEl.innerHTML = '';
               textLayerEl.style.width = `${actualCssWidth}px`;
               textLayerEl.style.height = `${actualCssHeight}px`;
@@ -423,7 +505,7 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(({
                 activeTextLayer = null;
 
                 if (!isStale()) {
-                  textLayerScaleRef.current = renderScale;
+                  textLayerKeyRef.current = targetTextKey;
                 }
               } catch (textError) {
                 if (!isCancellationError(textError)) {
@@ -458,6 +540,7 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(({
     pageNumber,
     baseWidth,
     baseHeight,
+    rotation,
     renderScale,
     isZooming,
     priority,
@@ -487,9 +570,9 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(({
     const cssWidth = baseWidth * renderScale;
     const cssHeight = baseHeight * renderScale;
     const pixelRatio = computeEffectivePixelRatio(cssWidth, cssHeight);
-    const currentTargetKey = `${renderScale.toFixed(3)}@${pixelRatio.toFixed(2)}`;
+    const currentTargetKey = buildRenderKey(renderScale, pixelRatio, rotation);
 
-    // If Effect #1 is already rendering a new zoom scale, let Effect #1 paint with latest eyeCareRef
+    // If Effect #1 is already rendering a new zoom scale or rotation, let Effect #1 paint with latest eyeCareRef
     if (renderedKeyRef.current !== currentTargetKey) {
       return;
     }
@@ -498,9 +581,9 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(({
       if (!isMountedRef.current || !hasBitmapRef.current) return;
       if (renderedKeyRef.current !== currentTargetKey) return;
 
-      const cached = pageCache?.get(pageNumber, renderScale, pixelRatio);
+      const cached = pageCache?.get(pageNumber, renderScale, pixelRatio, rotation);
       if (cached) {
-        paintFromRawCanvas(cached.canvas, nextEyeCare, renderScale);
+        paintFromRawCanvas(cached.canvas, nextEyeCare, renderScale, rotation);
       } else if (renderMode === 'render') {
         renderedKeyRef.current = null;
         appliedEyeCareRef.current = null;
@@ -517,6 +600,7 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(({
     pageNumber,
     baseWidth,
     baseHeight,
+    rotation,
     renderScale,
     pageCache,
     paintFromRawCanvas,
@@ -524,11 +608,14 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(({
 
   const showRenderStatus =
     renderMode === 'render' &&
-    (isRendering || !hasPainted || (!isZooming && paintedScale !== renderScale)) &&
+    (isRendering ||
+      !hasPainted ||
+      (!isZooming && (paintedScale !== renderScale || paintedRotation !== rotation))) &&
     !errorMessage;
 
   return (
     <div
+      className="pdf-page-frame"
       style={{
         width: `${width}px`,
         height: `${height}px`,
@@ -562,6 +649,59 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(({
               : undefined,
         }}
       />
+      {onRotatePage && !errorMessage && (
+        <div
+          className={`pdf-page-quick-actions ${rotation !== 0 ? 'is-rotated' : ''}`}
+          onPointerDown={(e) => e.stopPropagation()}
+          style={{
+            backgroundColor: token.colorBgElevated,
+            borderColor: token.colorBorderSecondary,
+          }}
+        >
+          {rotation !== 0 && (
+            <span
+              className="pdf-page-rotation-badge tabular-nums"
+              style={{ color: token.colorPrimary }}
+            >
+              {rotation}°
+            </span>
+          )}
+          <div className="pdf-page-quick-buttons">
+            <Tooltip title={t('reader.pdfFlip180Page', { page: pageNumber })} placement="left">
+              <Button
+                type={rotation === 180 ? 'primary' : 'text'}
+                size="small"
+                shape="circle"
+                icon={<RetweetOutlined />}
+                onClick={() => onRotatePage(pageNumber, 180)}
+                aria-label={t('reader.pdfFlip180Page', { page: pageNumber })}
+              />
+            </Tooltip>
+            <Tooltip title={t('reader.pdfRotateCwPage', { page: pageNumber })} placement="left">
+              <Button
+                type={rotation === 90 || rotation === 270 ? 'primary' : 'text'}
+                size="small"
+                shape="circle"
+                icon={<RotateRightOutlined />}
+                onClick={() => onRotatePage(pageNumber, 90)}
+                aria-label={t('reader.pdfRotateCwPage', { page: pageNumber })}
+              />
+            </Tooltip>
+            {rotation !== 0 && onResetPageRotation && (
+              <Tooltip title={t('reader.pdfResetPageRotation')} placement="left">
+                <Button
+                  type="text"
+                  size="small"
+                  shape="circle"
+                  icon={<UndoOutlined />}
+                  onClick={() => onResetPageRotation(pageNumber)}
+                  aria-label={t('reader.pdfResetPageRotation')}
+                />
+              </Tooltip>
+            )}
+          </div>
+        </div>
+      )}
       {showRenderStatus && (
         <div
           className="pdf-page-render-overlay"

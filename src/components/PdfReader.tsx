@@ -34,6 +34,10 @@ import {
   DragOutlined,
   SelectOutlined,
   BorderHorizontalOutlined,
+  RotateLeftOutlined,
+  RotateRightOutlined,
+  RetweetOutlined,
+  UndoOutlined,
 } from '@ant-design/icons';
 import { createPdfParser, type PdfParser } from '../utils/pdfParser';
 import { PdfPageCacheManager } from '../utils/pdfPageCache';
@@ -69,8 +73,28 @@ import {
   createProgressPersister,
   resolveRestoredPdfState,
 } from '../utils/readingProgress';
-import { saveProgress, getProgress } from '../db';
-import type { ParsedPdf, PdfOutlineItem, PdfViewport } from '../types/pdf';
+import {
+  getEffectivePdfViewport,
+  isQuarterTurnRotation,
+  rotatePdfAngle,
+  sanitizePdfPageRotations,
+  setPageRotationInMap,
+  type PdfRotationDelta,
+} from '../utils/pdfPageRotation';
+import { generateChecksum } from '../utils/bookHash';
+import {
+  saveProgress,
+  getProgress,
+  getPdfPageRotations,
+  savePdfPageRotations,
+} from '../db';
+import type {
+  ParsedPdf,
+  PdfOutlineItem,
+  PdfPageRotation,
+  PdfPageRotationMap,
+  PdfViewport,
+} from '../types/pdf';
 import type { Book, ReadingProgress } from '../types';
 
 const { Text } = Typography;
@@ -153,6 +177,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({ book, onClose }) => {
     clampPdfScale(readerSettings.pdfDefaultScale, 1.0)
   );
   const [pageInfos, setPageInfos] = useState<PageInfo[]>([]);
+  const [pageRotations, setPageRotations] = useState<PdfPageRotationMap>({});
   const [currentPage, setCurrentPage] = useState(1);
   const [scrubPage, setScrubPage] = useState<number | null>(null);
   const [visibleRange, setVisibleRange] = useState<{ start: number; end: number }>({
@@ -172,6 +197,10 @@ export const PdfReader: React.FC<PdfReaderProps> = ({ book, onClose }) => {
   const viewportRef = useRef<HTMLDivElement>(null);
 
   const pageInfosRef = useRef<PageInfo[]>([]);
+  const effectivePageInfosRef = useRef<PageInfo[]>([]);
+  const pageRotationsRef = useRef<PdfPageRotationMap>({});
+  const bookHashRef = useRef<string>(book.checksum?.trim() || '');
+  const rotationSaveChainRef = useRef<Promise<void>>(Promise.resolve());
   const pdfDataRef = useRef<ParsedPdf | null>(null);
   const scaleRef = useRef(scale);
   const targetScaleRef = useRef(targetScale);
@@ -202,7 +231,23 @@ export const PdfReader: React.FC<PdfReaderProps> = ({ book, onClose }) => {
   const wheelPanDeltaRef = useRef(0);
   const wheelPanSyncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  const layout = useMemo(() => buildPdfPageLayout(pageInfos, scale), [pageInfos, scale]);
+  const effectivePageInfos = useMemo<PageInfo[]>(() => {
+    if (pageInfos.length === 0) return pageInfos;
+    if (Object.keys(pageRotations).length === 0) return pageInfos;
+    return pageInfos.map((info) => {
+      const rot = pageRotations[info.pageNumber] ?? 0;
+      if (rot === 0) return info;
+      return {
+        pageNumber: info.pageNumber,
+        viewport: getEffectivePdfViewport(info.viewport, rot),
+      };
+    });
+  }, [pageInfos, pageRotations]);
+
+  const layout = useMemo(
+    () => buildPdfPageLayout(effectivePageInfos, scale),
+    [effectivePageInfos, scale]
+  );
   const isZooming =
     Math.abs(targetScale - renderScale) >= 0.001 || Math.abs(targetScale - scale) >= 0.001;
 
@@ -234,7 +279,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({ book, onClose }) => {
 
   const getMaxPanX = useCallback((forScale: number): number => {
     const viewportW = contentRef.current?.clientWidth ?? window.innerWidth;
-    const currentInfo = pageInfosRef.current[Math.max(0, positionRef.current.page - 1)];
+    const currentInfo = effectivePageInfosRef.current[Math.max(0, positionRef.current.page - 1)];
     const pageW = (currentInfo?.viewport.width ?? 600) * forScale;
     const minVisible = Math.min(160, pageW * 0.35);
     const hardLimit = Math.max(0, (viewportW + pageW) / 2 - minVisible);
@@ -455,6 +500,14 @@ export const PdfReader: React.FC<PdfReaderProps> = ({ book, onClose }) => {
   }, [pageInfos]);
 
   useEffect(() => {
+    effectivePageInfosRef.current = effectivePageInfos;
+  }, [effectivePageInfos]);
+
+  useEffect(() => {
+    pageRotationsRef.current = pageRotations;
+  }, [pageRotations]);
+
+  useEffect(() => {
     pdfDataRef.current = pdfData;
   }, [pdfData]);
 
@@ -484,7 +537,8 @@ export const PdfReader: React.FC<PdfReaderProps> = ({ book, onClose }) => {
         )
       );
       const displayProgress = Math.max(totalProgress, (clampedPage / totalPages) * 100);
-      const pageHeight = (pageInfosRef.current[clampedPage - 1]?.viewport.height ?? 0) * safeScale;
+      const pageHeight =
+        (effectivePageInfosRef.current[clampedPage - 1]?.viewport.height ?? 0) * safeScale;
 
       return {
         bookId: book.id,
@@ -538,13 +592,24 @@ export const PdfReader: React.FC<PdfReaderProps> = ({ book, onClose }) => {
       setRenderCoordinator(null);
       setPageCache(null);
       setPageInfos([]);
+      setPageRotations({});
+      pageRotationsRef.current = {};
+      effectivePageInfosRef.current = [];
 
       try {
-        const [parsed, savedProgress] = await Promise.all([
+        const fileHash = book.checksum?.trim() || (await generateChecksum(book.file));
+        if (cancelled) return;
+        bookHashRef.current = fileHash;
+
+        const [parsed, savedProgress, savedRotations] = await Promise.all([
           parser.load(book.file, { extractCover: false, parseOutline: true }),
           getProgress(book.id).catch((err) => {
             console.warn('[PdfReader] Failed to read saved progress:', err);
             return undefined;
+          }),
+          getPdfPageRotations(fileHash).catch((err) => {
+            console.warn('[PdfReader] Failed to read saved PDF page rotations:', err);
+            return {} as PdfPageRotationMap;
           }),
         ]);
 
@@ -619,8 +684,24 @@ export const PdfReader: React.FC<PdfReaderProps> = ({ book, onClose }) => {
 
         if (cancelled) return;
 
+        const restoredRotations = sanitizePdfPageRotations(savedRotations, parsed.pageCount);
+        const initialEffectiveInfos: PageInfo[] =
+          Object.keys(restoredRotations).length === 0
+            ? infos
+            : infos.map((info) => {
+                const rot = restoredRotations[info.pageNumber] ?? 0;
+                return rot === 0
+                  ? info
+                  : {
+                      pageNumber: info.pageNumber,
+                      viewport: getEffectivePdfViewport(info.viewport, rot),
+                    };
+              });
+
         pdfDataRef.current = parsed;
         pageInfosRef.current = infos;
+        pageRotationsRef.current = restoredRotations;
+        effectivePageInfosRef.current = initialEffectiveInfos;
         scaleRef.current = restored.scale;
         targetScaleRef.current = restored.scale;
         positionRef.current = {
@@ -637,6 +718,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({ book, onClose }) => {
         setRenderCoordinator(coordinator);
         setPageCache(cache);
         setPageInfos(infos);
+        setPageRotations(restoredRotations);
         setScale(restored.scale);
         setTargetScale(restored.scale);
         setRenderScale(restored.scale);
@@ -678,7 +760,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({ book, onClose }) => {
       }
       void parser.destroy();
     };
-  }, [book.id, book.file, retryToken]);
+  }, [book.id, book.file, book.checksum, retryToken]);
 
   const updateVisibleRangeAndPrune = useCallback(
     (range: { start: number; end: number }, pruneNow = false) => {
@@ -764,10 +846,15 @@ export const PdfReader: React.FC<PdfReaderProps> = ({ book, onClose }) => {
         }
       }
     }
+
+    if (!isZoomAnimating && panXRef.current !== 0) {
+      applyPanX(panXRef.current, { syncState: true, forScale: layout.scale });
+    }
   }, [
     layout,
     loading,
     isZoomAnimating,
+    applyPanX,
     applyProgrammaticScroll,
     buildProgressSnapshot,
     updateVisibleRangeAndPrune,
@@ -950,7 +1037,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({ book, onClose }) => {
       const focal = zoomFocalRef.current;
       const viewportW = scrollContainerRef.current?.clientWidth || window.innerWidth;
       const scaleRatio = nextScale / prevScale;
-      const anchorPageInfo = pageInfosRef.current[Math.max(0, positionRef.current.page - 1)];
+      const anchorPageInfo = effectivePageInfosRef.current[Math.max(0, positionRef.current.page - 1)];
       const nextPageW = (anchorPageInfo?.viewport.width ?? 600) * nextScale;
 
       if (
@@ -1135,7 +1222,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({ book, onClose }) => {
     resetPanX();
     const containerWidth = scrollContainerRef.current?.clientWidth ?? contentRef.current?.clientWidth ?? window.innerWidth;
     const availableWidth = Math.max(320, containerWidth - 64);
-    const currentInfo = pageInfosRef.current[Math.max(0, positionRef.current.page - 1)];
+    const currentInfo = effectivePageInfosRef.current[Math.max(0, positionRef.current.page - 1)];
     const pageBaseWidth = currentInfo?.viewport.width ?? 600;
     applyZoomScale(availableWidth / Math.max(1, pageBaseWidth));
   }, [applyZoomScale, resetPanX]);
@@ -1192,7 +1279,87 @@ export const PdfReader: React.FC<PdfReaderProps> = ({ book, onClose }) => {
     return () => document.removeEventListener('fullscreenchange', handleFullscreenChange);
   }, []);
 
-  // Keyboard shortcuts: Ctrl + Plus / Minus / 0, [ toggle TOC, Escape step down panels
+  const captureAnchorForLayoutShift = useCallback(() => {
+    if (!pendingZoomAnchorRef.current && isRestoredRef.current) {
+      const scrollEl = scrollContainerRef.current;
+      const currentLayout = committedLayoutRef.current;
+      if (scrollEl && currentLayout.pageCount > 0) {
+        pendingZoomAnchorRef.current = captureZoomAnchor(
+          currentLayout,
+          scrollEl.scrollTop,
+          scrollEl.clientHeight || window.innerHeight
+        );
+      }
+    }
+  }, []);
+
+  const persistPageRotations = useCallback((nextRotations: PdfPageRotationMap) => {
+    const hash = bookHashRef.current;
+    if (!hash) return;
+    const snapshot = { ...nextRotations };
+    rotationSaveChainRef.current = rotationSaveChainRef.current
+      .then(() => savePdfPageRotations(hash, snapshot))
+      .catch((error) => {
+        console.error('[PdfReader] Failed to persist PDF page rotations:', error);
+      });
+  }, []);
+
+  const handleRotatePage = useCallback(
+    (pageNumber: number, delta: PdfRotationDelta) => {
+      const totalPages = pdfDataRef.current?.pageCount ?? pageInfosRef.current.length;
+      if (pageNumber < 1 || (totalPages > 0 && pageNumber > totalPages)) return;
+
+      const prevMap = pageRotationsRef.current;
+      const prevRot: PdfPageRotation = prevMap[pageNumber] ?? 0;
+      const nextRot = rotatePdfAngle(prevRot, delta);
+      if (nextRot === prevRot) return;
+
+      if (isQuarterTurnRotation(prevRot) !== isQuarterTurnRotation(nextRot)) {
+        captureAnchorForLayoutShift();
+      }
+
+      const nextMap = setPageRotationInMap(prevMap, pageNumber, nextRot);
+      pageRotationsRef.current = nextMap;
+      setPageRotations(nextMap);
+      persistPageRotations(nextMap);
+    },
+    [captureAnchorForLayoutShift, persistPageRotations]
+  );
+
+  const handleResetPageRotation = useCallback(
+    (pageNumber: number) => {
+      const prevMap = pageRotationsRef.current;
+      const prevRot: PdfPageRotation = prevMap[pageNumber] ?? 0;
+      if (prevRot === 0) return;
+
+      if (isQuarterTurnRotation(prevRot)) {
+        captureAnchorForLayoutShift();
+      }
+
+      const nextMap = setPageRotationInMap(prevMap, pageNumber, 0);
+      pageRotationsRef.current = nextMap;
+      setPageRotations(nextMap);
+      persistPageRotations(nextMap);
+    },
+    [captureAnchorForLayoutShift, persistPageRotations]
+  );
+
+  const handleResetAllPageRotations = useCallback(() => {
+    const prevMap = pageRotationsRef.current;
+    const angles = Object.values(prevMap);
+    if (angles.length === 0) return;
+
+    if (angles.some((rot) => isQuarterTurnRotation(rot))) {
+      captureAnchorForLayoutShift();
+    }
+
+    const emptyMap: PdfPageRotationMap = {};
+    pageRotationsRef.current = emptyMap;
+    setPageRotations(emptyMap);
+    persistPageRotations(emptyMap);
+  }, [captureAnchorForLayoutShift, persistPageRotations]);
+
+  // Keyboard shortcuts: Ctrl + Plus / Minus / 0, [ toggle TOC, r/Shift+R rotate page, Escape step down panels
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
@@ -1218,11 +1385,14 @@ export const PdfReader: React.FC<PdfReaderProps> = ({ book, onClose }) => {
           e.stopPropagation();
           handleZoomReset();
         }
-      } else if (!inInput) {
+      } else if (!inInput && !e.metaKey && !e.altKey) {
         if (e.key === '[') {
           e.preventDefault();
           setTocWidgetMode(readerSettings.tocWidget.mode === 'full' ? 'collapsed' : 'full');
           setActiveWidget('toc');
+        } else if (e.key === 'r' || e.key === 'R') {
+          e.preventDefault();
+          handleRotatePage(positionRef.current.page, e.shiftKey ? -90 : 90);
         } else if (e.key === 'Escape') {
           if (readerSettings.tocWidget.mode === 'full') {
             setTocWidgetMode('collapsed');
@@ -1239,6 +1409,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({ book, onClose }) => {
     handleZoomIn,
     handleZoomOut,
     handleZoomReset,
+    handleRotatePage,
     readerSettings.tocWidget.mode,
     readerSettings.controlWidget.mode,
     setTocWidgetMode,
@@ -1306,7 +1477,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({ book, onClose }) => {
   }, [applyPanX, applyZoomScale]);
 
   const handleClose = useCallback(async () => {
-    await persisterRef.current.flush();
+    await Promise.all([persisterRef.current.flush(), rotationSaveChainRef.current]);
     onClose();
   }, [onClose]);
 
@@ -1392,10 +1563,10 @@ export const PdfReader: React.FC<PdfReaderProps> = ({ book, onClose }) => {
   );
 
   const mountedPages = useMemo(() => {
-    if (pageInfos.length === 0 || layout.pageCount === 0) return [];
+    if (effectivePageInfos.length === 0 || layout.pageCount === 0) return [];
 
     const mountStart = Math.max(1, visibleRange.start - MOUNT_OFFSET_PAGES);
-    const mountEnd = Math.min(pageInfos.length, visibleRange.end + MOUNT_OFFSET_PAGES);
+    const mountEnd = Math.min(effectivePageInfos.length, visibleRange.end + MOUNT_OFFSET_PAGES);
     const minRenderPage = visibleRange.start - RENDER_OFFSET_PAGES;
     const maxRenderPage = visibleRange.end + RENDER_OFFSET_PAGES;
     const minKeepPage = visibleRange.start - KEEP_OFFSET_PAGES;
@@ -1404,7 +1575,8 @@ export const PdfReader: React.FC<PdfReaderProps> = ({ book, onClose }) => {
     const items: React.ReactNode[] = [];
     for (let pageNum = mountStart; pageNum <= mountEnd; pageNum++) {
       const idx = pageNum - 1;
-      const pageInfo = pageInfos[idx];
+      const pageInfo = effectivePageInfos[idx];
+      const rotation = pageRotations[pageNum] ?? 0;
       const width = pageInfo.viewport.width * scale;
       const height = layout.pageHeights[idx];
       const top = layout.pageTops[idx];
@@ -1442,6 +1614,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({ book, onClose }) => {
               height={height}
               baseWidth={pageInfo.viewport.width}
               baseHeight={pageInfo.viewport.height}
+              rotation={rotation}
               renderScale={renderScale}
               isZooming={isZooming}
               renderMode={renderMode}
@@ -1454,6 +1627,8 @@ export const PdfReader: React.FC<PdfReaderProps> = ({ book, onClose }) => {
               pdfScanEnhance={readerSettings.pdfScanEnhance}
               onViewportResolved={handleViewportResolved}
               onRenderError={handlePageRenderError}
+              onRotatePage={handleRotatePage}
+              onResetPageRotation={handleResetPageRotation}
             />
           </div>
         </div>
@@ -1462,7 +1637,8 @@ export const PdfReader: React.FC<PdfReaderProps> = ({ book, onClose }) => {
 
     return items;
   }, [
-    pageInfos,
+    effectivePageInfos,
+    pageRotations,
     layout,
     scale,
     renderScale,
@@ -1477,7 +1653,12 @@ export const PdfReader: React.FC<PdfReaderProps> = ({ book, onClose }) => {
     readerSettings.pdfScanEnhance,
     handleViewportResolved,
     handlePageRenderError,
+    handleRotatePage,
+    handleResetPageRotation,
   ]);
+
+  const rotatedPageCount = useMemo(() => Object.keys(pageRotations).length, [pageRotations]);
+  const currentPageRotation: PdfPageRotation = pageRotations[currentPage] ?? 0;
 
   if (loadError) {
     return (
@@ -1835,6 +2016,43 @@ export const PdfReader: React.FC<PdfReaderProps> = ({ book, onClose }) => {
 
               <Divider orientation="vertical" style={{ margin: '0 2px' }} />
 
+              <Space size={2} align="center">
+                <Tooltip
+                  title={
+                    currentPageRotation !== 0
+                      ? `${t('reader.pdfFlip180Page', { page: currentPage })} (${currentPageRotation}°)`
+                      : t('reader.pdfFlip180Page', { page: currentPage })
+                  }
+                >
+                  <Button
+                    type={currentPageRotation === 180 ? 'primary' : 'text'}
+                    size="small"
+                    shape="circle"
+                    icon={<RetweetOutlined />}
+                    onClick={() => handleRotatePage(currentPage, 180)}
+                    aria-label={t('reader.pdfFlip180Page', { page: currentPage })}
+                  />
+                </Tooltip>
+                <Tooltip
+                  title={`${t('reader.pdfRotateCwPage', { page: currentPage })} (R)`}
+                >
+                  <Button
+                    type={
+                      currentPageRotation === 90 || currentPageRotation === 270
+                        ? 'primary'
+                        : 'text'
+                    }
+                    size="small"
+                    shape="circle"
+                    icon={<RotateRightOutlined />}
+                    onClick={() => handleRotatePage(currentPage, 90)}
+                    aria-label={t('reader.pdfRotateCwPage', { page: currentPage })}
+                  />
+                </Tooltip>
+              </Space>
+
+              <Divider orientation="vertical" style={{ margin: '0 2px' }} />
+
               {modeControls}
             </div>
           )}
@@ -2030,6 +2248,78 @@ export const PdfReader: React.FC<PdfReaderProps> = ({ book, onClose }) => {
                       },
                     ]}
                   />
+                </div>
+
+                <Divider style={{ margin: '2px 0' }} />
+
+                {/* Per-Page Rotation & 180° Flip (persisted by book file hash) */}
+                <div>
+                  <div className="floating-section-row" style={{ marginBottom: 8 }}>
+                    <Space size={6} align="center">
+                      <Text type="secondary" style={{ fontSize: 12 }}>
+                        {t('reader.pdfPageRotation', { page: currentPage })}
+                      </Text>
+                      {currentPageRotation !== 0 && (
+                        <Text
+                          strong
+                          className="tabular-nums"
+                          style={{ fontSize: 12, color: token.colorPrimary }}
+                        >
+                          {currentPageRotation}°
+                        </Text>
+                      )}
+                    </Space>
+                    {currentPageRotation !== 0 && (
+                      <Button
+                        type="link"
+                        size="small"
+                        icon={<UndoOutlined />}
+                        onClick={() => handleResetPageRotation(currentPage)}
+                        style={{ padding: 0, height: 'auto', fontSize: 12 }}
+                      >
+                        {t('reader.pdfResetPageRotation')}
+                      </Button>
+                    )}
+                  </div>
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 6 }}>
+                    <Button
+                      size="small"
+                      icon={<RotateLeftOutlined />}
+                      onClick={() => handleRotatePage(currentPage, -90)}
+                    >
+                      -90°
+                    </Button>
+                    <Button
+                      size="small"
+                      type={currentPageRotation === 180 ? 'primary' : 'default'}
+                      icon={<RetweetOutlined />}
+                      onClick={() => handleRotatePage(currentPage, 180)}
+                    >
+                      180°
+                    </Button>
+                    <Button
+                      size="small"
+                      icon={<RotateRightOutlined />}
+                      onClick={() => handleRotatePage(currentPage, 90)}
+                    >
+                      +90°
+                    </Button>
+                  </div>
+                  {rotatedPageCount > 0 && (
+                    <div className="floating-section-row" style={{ marginTop: 8 }}>
+                      <Text type="secondary" style={{ fontSize: 12 }}>
+                        {t('reader.pdfRotatedPagesSaved', { count: rotatedPageCount })}
+                      </Text>
+                      <Button
+                        type="link"
+                        size="small"
+                        onClick={handleResetAllPageRotations}
+                        style={{ padding: 0, height: 'auto', fontSize: 12 }}
+                      >
+                        {t('reader.pdfResetAllRotations')}
+                      </Button>
+                    </div>
+                  )}
                 </div>
 
                 <Divider style={{ margin: '2px 0' }} />

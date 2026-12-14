@@ -1,8 +1,11 @@
+import type { PdfPageRotation } from '../types/pdf';
+
 export interface CachedPageEntry {
   key: string;
   pageNumber: number;
   scale: number;
   pixelRatio: number;
+  rotation: PdfPageRotation;
   canvas: HTMLCanvasElement;
   cssWidth: number;
   cssHeight: number;
@@ -20,7 +23,7 @@ function releaseCanvasMemory(canvas: HTMLCanvasElement): void {
 
 /**
  * Byte-budgeted LRU cache of raw rendered PDF.js page bitmaps keyed by
- * (pageNumber, scale, pixelRatio). Stores clean un-filtered bitmaps so theme
+ * (pageNumber, scale, pixelRatio, rotation). Stores clean un-filtered bitmaps so theme
  * and scan-enhancement switches reprocess instantaneously without re-running PDF.js,
  * while strictly bounding GPU/RAM usage and pruning stale zoom scales.
  */
@@ -35,12 +38,22 @@ export class PdfPageCacheManager {
     this.maxBytes = maxBytes;
   }
 
-  private buildKey(pageNumber: number, scale: number, pixelRatio: number): string {
-    return `${pageNumber}@${scale.toFixed(3)}@${pixelRatio.toFixed(2)}`;
+  private buildKey(
+    pageNumber: number,
+    scale: number,
+    pixelRatio: number,
+    rotation: PdfPageRotation = 0
+  ): string {
+    return `${pageNumber}@${scale.toFixed(3)}@${pixelRatio.toFixed(2)}@r${rotation}`;
   }
 
-  get(pageNumber: number, scale: number, pixelRatio: number): CachedPageEntry | null {
-    const key = this.buildKey(pageNumber, scale, pixelRatio);
+  get(
+    pageNumber: number,
+    scale: number,
+    pixelRatio: number,
+    rotation: PdfPageRotation = 0
+  ): CachedPageEntry | null {
+    const key = this.buildKey(pageNumber, scale, pixelRatio, rotation);
     const entry = this.cache.get(key);
     if (!entry) return null;
 
@@ -51,8 +64,13 @@ export class PdfPageCacheManager {
     return entry;
   }
 
-  has(pageNumber: number, scale: number, pixelRatio: number): boolean {
-    return this.cache.has(this.buildKey(pageNumber, scale, pixelRatio));
+  has(
+    pageNumber: number,
+    scale: number,
+    pixelRatio: number,
+    rotation: PdfPageRotation = 0
+  ): boolean {
+    return this.cache.has(this.buildKey(pageNumber, scale, pixelRatio, rotation));
   }
 
   set(
@@ -61,7 +79,8 @@ export class PdfPageCacheManager {
     pixelRatio: number,
     sourceCanvas: HTMLCanvasElement,
     cssWidth: number,
-    cssHeight: number
+    cssHeight: number,
+    rotation: PdfPageRotation = 0
   ): void {
     const width = sourceCanvas.width;
     const height = sourceCanvas.height;
@@ -73,7 +92,7 @@ export class PdfPageCacheManager {
       return;
     }
 
-    const key = this.buildKey(pageNumber, scale, pixelRatio);
+    const key = this.buildKey(pageNumber, scale, pixelRatio, rotation);
 
     // Free previous entry if overwriting the same key
     const existing = this.cache.get(key);
@@ -104,6 +123,7 @@ export class PdfPageCacheManager {
       pageNumber,
       scale,
       pixelRatio,
+      rotation,
       canvas: copy,
       cssWidth,
       cssHeight,

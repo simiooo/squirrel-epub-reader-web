@@ -79,7 +79,13 @@
     "pdfSelectMode": "Seleccionar texto",
     "pdfSwitchToSelect": "Modo arrastrar activo (clic para seleccionar texto)",
     "pdfSwitchToPan": "Selección de texto activa (clic para arrastrar vista)",
-    "pdfCenterReset": "Centrar horizontalmente"
+    "pdfCenterReset": "Centrar horizontalmente",
+    "pdfPageRotation": "Orientación (Página {{page}})",
+    "pdfFlip180Page": "Voltear página {{page}} 180°",
+    "pdfRotateCwPage": "Rotar página {{page}} 90°",
+    "pdfResetPageRotation": "Restablecer página",
+    "pdfRotatedPagesSaved": "{{count}} página(s) rotada(s) guardadas",
+    "pdfResetAllRotations": "Restablecer todo"
   },
   "gesture": {
     "title": "Control por Gestos",

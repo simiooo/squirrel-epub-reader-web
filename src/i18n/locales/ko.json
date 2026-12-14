@@ -79,7 +79,13 @@
     "pdfSelectMode": "텍스트 선택",
     "pdfSwitchToSelect": "현재: 드래그 이동 (클릭하여 텍스트 선택 전환)",
     "pdfSwitchToPan": "현재: 텍스트 선택 (클릭하여 드래그 이동 전환)",
-    "pdfCenterReset": "가로 중앙 정렬"
+    "pdfCenterReset": "가로 중앙 정렬",
+    "pdfPageRotation": "페이지 방향 ({{page}}페이지)",
+    "pdfFlip180Page": "{{page}}페이지 180° 뒤집기",
+    "pdfRotateCwPage": "{{page}}페이지 시계 방향 90° 회전",
+    "pdfResetPageRotation": "페이지 초기화",
+    "pdfRotatedPagesSaved": "{{count}}개 페이지 방향 저장됨",
+    "pdfResetAllRotations": "모두 초기화"
   },
   "gesture": {
     "title": "제스처 제어",

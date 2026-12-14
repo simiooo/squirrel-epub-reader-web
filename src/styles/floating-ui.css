@@ -316,9 +316,70 @@
   -webkit-user-select: none !important;
 }
 
+.pdf-canvas-viewport.is-panning .pdf-page-quick-actions {
+  pointer-events: none;
+}
+
+/* Per-page quick rotation toolbar (hover reveal; compact angle badge when rotated) */
+.pdf-page-quick-actions {
+  position: absolute;
+  top: var(--antd-padding-xs, 8px);
+  right: var(--antd-padding-xs, 8px);
+  z-index: 4;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 999px;
+  border: 1px solid var(--antd-color-border-secondary, #DCD2C1);
+  box-shadow: var(--reader-shadow-floating);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.16s ease;
+}
+
+.pdf-page-quick-actions.is-rotated {
+  opacity: 0.78;
+  pointer-events: auto;
+}
+
+.pdf-page-quick-actions.is-rotated .pdf-page-quick-buttons {
+  display: none;
+}
+
+.pdf-page-frame:hover .pdf-page-quick-actions,
+.pdf-page-frame:focus-within .pdf-page-quick-actions,
+.pdf-page-quick-actions:hover,
+.pdf-page-quick-actions:focus-within {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.pdf-page-frame:hover .pdf-page-quick-actions .pdf-page-quick-buttons,
+.pdf-page-frame:focus-within .pdf-page-quick-actions .pdf-page-quick-buttons,
+.pdf-page-quick-actions:hover .pdf-page-quick-buttons,
+.pdf-page-quick-actions:focus-within .pdf-page-quick-buttons {
+  display: inline-flex;
+}
+
+.pdf-page-quick-buttons {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.pdf-page-rotation-badge {
+  padding: 0 6px;
+  font-size: var(--antd-font-size-sm, 12px);
+  font-weight: 600;
+  line-height: 22px;
+  user-select: none;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .floating-widget-shell,
-  .theme-swatch-btn {
+  .theme-swatch-btn,
+  .pdf-page-quick-actions {
     transition: none;
   }
 }

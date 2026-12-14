@@ -70,6 +70,18 @@ export interface BookWithFormat {
   updatedAt: Date;
 }
 
+export type PdfPageRotation = 0 | 90 | 180 | 270;
+
+export type PdfPageRotationMap = Record<number, PdfPageRotation>;
+
+export interface PdfPageRotationRecord {
+  /** SHA-256 hash of the PDF file (book.checksum) */
+  fileHash: string;
+  /** Non-zero per-page clockwise rotation overrides keyed by 1-based page number */
+  rotations: Record<string, PdfPageRotation>;
+  updatedAt: number;
+}
+
 export interface PdfReadingProgress {
   bookId: string;
   currentPage: number;

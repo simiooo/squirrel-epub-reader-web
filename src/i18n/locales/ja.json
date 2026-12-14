@@ -79,7 +79,13 @@
     "pdfSelectMode": "テキスト選択",
     "pdfSwitchToSelect": "現在：ドラッグ移動（クリックでテキスト選択へ）",
     "pdfSwitchToPan": "現在：テキスト選択（クリックでドラッグ移動へ）",
-    "pdfCenterReset": "中央に戻す"
+    "pdfCenterReset": "中央に戻す",
+    "pdfPageRotation": "ページの向き（{{page}} ページ）",
+    "pdfFlip180Page": "{{page}} ページを 180° 反転",
+    "pdfRotateCwPage": "{{page}} ページを 90° 時計回りに回転",
+    "pdfResetPageRotation": "このページを元に戻す",
+    "pdfRotatedPagesSaved": "{{count}} ページの向きを保存済み",
+    "pdfResetAllRotations": "すべてリセット"
   },
   "gesture": {
     "title": "ジェスチャー制御",

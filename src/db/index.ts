@@ -1,6 +1,11 @@
 import Dexie, { type Table } from 'dexie';
 import type { Book, ReadingProgress, Bookmark, StoredConnector, StoredCloudBook, SyncRecord } from '../types';
 import type { UploadSession } from '../types/cloudStorage';
+import type { PdfPageRotationMap, PdfPageRotationRecord } from '../types/pdf';
+import {
+  sanitizePdfPageRotations,
+  serializePdfPageRotations,
+} from '../utils/pdfPageRotation';
 import { sanitizeProgress } from '../utils/readingProgress';
 
 export class EpubDatabase extends Dexie {
@@ -12,6 +17,7 @@ export class EpubDatabase extends Dexie {
   cloudBooks!: Table<StoredCloudBook, string>;
   syncRecords!: Table<SyncRecord, string>;
   uploadSessions!: Table<UploadSession, string>;
+  pdfPageRotations!: Table<PdfPageRotationRecord, string>;
 
   constructor() {
     super('EpubReaderDB');
@@ -47,6 +53,11 @@ export class EpubDatabase extends Dexie {
     // Book deduplication is enforced via checksum.
     this.version(8).stores({
       books: 'id, metadata.identifier, checksum, addedAt',
+    });
+
+    // Version 9: persist per-page PDF rotation overrides keyed by file SHA-256 hash
+    this.version(9).stores({
+      pdfPageRotations: 'fileHash, updatedAt',
     });
   }
 }
@@ -110,6 +121,41 @@ export async function saveProgress(progress: ReadingProgress): Promise<void> {
 
 export async function getProgress(bookId: string): Promise<ReadingProgress | undefined> {
   return db.progress.get(bookId);
+}
+
+// PDF per-page rotation operations (persisted by book file SHA-256 hash)
+export async function getPdfPageRotations(fileHash: string): Promise<PdfPageRotationMap> {
+  const normalizedHash = fileHash.trim();
+  if (!normalizedHash) return {};
+  const record = await db.pdfPageRotations.get(normalizedHash);
+  if (!record) return {};
+  return sanitizePdfPageRotations(record.rotations);
+}
+
+export async function savePdfPageRotations(
+  fileHash: string,
+  rotations: PdfPageRotationMap
+): Promise<void> {
+  const normalizedHash = fileHash.trim();
+  if (!normalizedHash) return;
+
+  const serialized = serializePdfPageRotations(rotations);
+  if (Object.keys(serialized).length === 0) {
+    await db.pdfPageRotations.delete(normalizedHash);
+    return;
+  }
+
+  await db.pdfPageRotations.put({
+    fileHash: normalizedHash,
+    rotations: serialized,
+    updatedAt: Date.now(),
+  });
+}
+
+export async function clearPdfPageRotations(fileHash: string): Promise<void> {
+  const normalizedHash = fileHash.trim();
+  if (!normalizedHash) return;
+  await db.pdfPageRotations.delete(normalizedHash);
 }
 
 // Bookmark operations
