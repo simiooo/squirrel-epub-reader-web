@@ -37,9 +37,9 @@ export interface ReadingProgress {
   currentChapter: string;
   /** EPUB 当前章节索引（用于 ID 变更时兜底恢复） */
   currentChapterIndex?: number;
-  /** 滚动像素偏移量（EPUB 为章内 scrollTop，PDF 为页内滚动偏移） */
+  /** EPUB 章内像素偏移量（分页模式下为虚拟页码索引），PDF 为页内滚动偏移 */
   currentPosition: number;
-  /** EPUB 章内相对滚动比例 0..1（字号或窗口缩放变化后仍可准确恢复） */
+  /** EPUB 章内相对进度比例 0..1（分页模式下为页进度比例） */
   scrollRatio?: number;
   /** PDF 当前页码（1-based） */
   currentPage?: number;

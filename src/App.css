@@ -539,6 +539,55 @@
   height: auto;
 }
 
+/* ==================== PAGINATED EPUB ==================== */
+.chapter-content.epub-paged {
+  column-fill: auto;
+  overflow-wrap: break-word;
+  will-change: transform;
+}
+
+.chapter-content.epub-paged .epub-page-break {
+  break-before: column;
+  margin-top: 0 !important;
+  padding-top: 0;
+}
+
+.chapter-content.epub-paged h1,
+.chapter-content.epub-paged h2,
+.chapter-content.epub-paged h3,
+.chapter-content.epub-paged h4,
+.chapter-content.epub-paged h5,
+.chapter-content.epub-paged h6 {
+  break-after: avoid;
+}
+
+.chapter-content.epub-paged img,
+.chapter-content.epub-paged svg,
+.chapter-content.epub-paged figure,
+.chapter-content.epub-paged pre,
+.chapter-content.epub-paged table,
+.chapter-content.epub-paged blockquote {
+  break-inside: avoid;
+}
+
+.chapter-content.epub-paged img {
+  max-height: calc(var(--epub-page-height, 100vh) - 32px);
+  max-width: 100%;
+  width: auto;
+  object-fit: contain;
+}
+
+.chapter-content.epub-paged svg {
+  max-height: calc(var(--epub-page-height, 100vh) - 32px);
+  max-width: 100%;
+  height: auto;
+}
+
+.chapter-content.epub-paged pre {
+  max-height: calc(var(--epub-page-height, 100vh) - 32px);
+  overflow: auto;
+}
+
 .chapter-content .epub-anchor-target {
   height: 1px;
   margin: 0;
