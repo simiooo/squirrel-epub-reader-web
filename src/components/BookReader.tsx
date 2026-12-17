@@ -287,6 +287,108 @@ interface PageStartMarker {
   offset: number;
 }
 
+interface ChapterPageIndex {
+  startPage: number;
+  pageCount: number;
+  anchorPages: Map<string, number>;
+}
+
+type BookPageIndex = Map<number, ChapterPageIndex>;
+
+function getBookTotalPages(index: BookPageIndex, chapterCount: number): number {
+  const last = index.get(chapterCount - 1);
+  return last ? last.startPage + last.pageCount : 0;
+}
+
+function buildHydratedChapterContent(
+  chapter: ParsedChapter,
+  chapterIndex: number,
+  imageManager: ImageResourceManager,
+  chapterAnchorsByChapter: Map<number, string[]>
+): string {
+  const parser = new DOMParser();
+  const doc = parser.parseFromString(chapter.content, 'text/html');
+
+  const imgElements = doc.querySelectorAll('img[data-epub-image]');
+  imgElements.forEach((img) => {
+    const imageId = img.getAttribute('data-epub-image');
+    if (imageId) {
+      const imageUrl = imageManager.getImageUrl(imageId);
+      if (imageUrl) {
+        img.setAttribute('src', imageUrl);
+      }
+    }
+  });
+
+  const svgImageElements = doc.querySelectorAll('image[data-epub-image]');
+  svgImageElements.forEach((svgImg) => {
+    const imageId = svgImg.getAttribute('data-epub-image');
+    if (imageId) {
+      const imageUrl = imageManager.getImageUrl(imageId);
+      if (imageUrl) {
+        svgImg.setAttribute('href', imageUrl);
+        svgImg.setAttribute('xlink:href', imageUrl);
+      }
+    }
+  });
+
+  processCodeBlocksInDocument(doc);
+
+  const chapterAnchors = chapterAnchorsByChapter.get(chapterIndex);
+  if (chapterAnchors && chapterAnchors.length > 0) {
+    const markedBlocks = new Set<Element>();
+    for (const anchor of chapterAnchors) {
+      const target = findAnchorElement(doc.body, anchor);
+      if (!target) continue;
+      const block = findPageBreakBlock(target, doc.body);
+      if (!block || markedBlocks.has(block)) continue;
+      if (!hasContentBefore(doc, doc.body, block)) continue;
+      markedBlocks.add(block);
+      block.classList.add('epub-page-break');
+    }
+  }
+
+  return doc.body.innerHTML;
+}
+
+function waitForImagesInElement(container: HTMLElement): Promise<void> {
+  const images = Array.from(container.querySelectorAll('img'));
+  if (images.length === 0) return Promise.resolve();
+
+  return Promise.all(
+    images.map(
+      (img) =>
+        new Promise<void>((resolve) => {
+          if (img.complete) {
+            resolve();
+            return;
+          }
+          let settled = false;
+          const finish = () => {
+            if (settled) return;
+            settled = true;
+            img.removeEventListener('load', finish);
+            img.removeEventListener('error', finish);
+            clearTimeout(timer);
+            resolve();
+          };
+          const timer = setTimeout(finish, 3000);
+          img.addEventListener('load', finish);
+          img.addEventListener('error', finish);
+        })
+    )
+  ).then(() => undefined);
+}
+
+function waitForFontsReady(timeoutMs = 2000): Promise<void> {
+  const fonts = typeof document !== 'undefined' ? document.fonts : undefined;
+  if (!fonts?.ready) return Promise.resolve();
+  return Promise.race([
+    fonts.ready.then(() => undefined).catch(() => undefined),
+    new Promise<void>((resolve) => setTimeout(resolve, timeoutMs)),
+  ]);
+}
+
 function findPageStartMarker(
   container: HTMLElement,
   pageIndex: number,
@@ -447,6 +549,7 @@ interface BookReaderProps {
 
 interface PendingPageTarget {
   anchor?: string;
+  pageIndex?: number;
   pageRatio?: number;
   restore?: boolean;
 }
@@ -515,6 +618,8 @@ const BookReaderInner: React.FC<BookReaderProps> = ({ book, onClose }) => {
     height: typeof window !== 'undefined' ? Math.max(240, window.innerHeight - 136) : 600,
   }));
   const [layoutTick, setLayoutTick] = useState(0);
+  const [fontRevision, setFontRevision] = useState(0);
+  const [bookPageIndex, setBookPageIndex] = useState<BookPageIndex>(() => new Map());
   const [chapterAnchorsByChapter, setChapterAnchorsByChapter] = useState<Map<number, string[]>>(
     new Map()
   );
@@ -526,6 +631,7 @@ const BookReaderInner: React.FC<BookReaderProps> = ({ book, onClose }) => {
   const [activeWidget, setActiveWidget] = useState<'toc' | 'control'>('control');
   const [imagePreview, setImagePreview] = useState<ImagePreviewState | null>(null);
 
+  const readerRootRef = useRef<HTMLDivElement>(null);
   const pageViewportRef = useRef<HTMLDivElement>(null);
   const chapterContentRef = useRef<HTMLDivElement>(null);
   const isRestoredRef = useRef(false);
@@ -535,6 +641,8 @@ const BookReaderInner: React.FC<BookReaderProps> = ({ book, onClose }) => {
   const currentPageRef = useRef(0);
   const chaptersRef = useRef<ParsedChapter[]>([]);
   const currentChapterIndexRef = useRef(0);
+  const bookPageIndexRef = useRef<BookPageIndex>(new Map());
+  const totalBookPagesRef = useRef(0);
   const persisterRef = useRef(createProgressPersister(saveProgress, 350));
 
   useEffect(() => {
@@ -554,6 +662,16 @@ const BookReaderInner: React.FC<BookReaderProps> = ({ book, onClose }) => {
       if (!chapter) return null;
       const ratio =
         totalPages > 1 ? Math.min(1, Math.max(0, pageIndex / (totalPages - 1))) : 0;
+      const chapterPageInfo = bookPageIndexRef.current.get(clampedIdx);
+      const totalBookPages = totalBookPagesRef.current;
+      const totalProgress =
+        chapterPageInfo && totalBookPages > 1
+          ? Math.round(
+              ((chapterPageInfo.startPage + Math.min(pageIndex, chapterPageInfo.pageCount - 1)) /
+                (totalBookPages - 1)) *
+                10000
+            ) / 100
+          : calculateEpubTotalProgress(clampedIdx, list.length, ratio);
 
       return {
         bookId: book.id,
@@ -563,7 +681,7 @@ const BookReaderInner: React.FC<BookReaderProps> = ({ book, onClose }) => {
         currentPosition: pageIndex,
         scrollRatio: ratio,
         lastReadAt: new Date(),
-        totalProgress: calculateEpubTotalProgress(clampedIdx, list.length, ratio),
+        totalProgress: totalProgress,
         updatedAt: Date.now(),
       };
     },
@@ -652,11 +770,14 @@ const BookReaderInner: React.FC<BookReaderProps> = ({ book, onClose }) => {
       readingMarkerRef.current = null;
       pageCountRef.current = 1;
       currentPageRef.current = 0;
+      bookPageIndexRef.current = new Map();
+      totalBookPagesRef.current = 0;
       setLoading(true);
       setLoadError(null);
       setChapters([]);
       setTableOfContents([]);
       setImageManager(null);
+      setBookPageIndex(new Map());
       setChapterAnchorsByChapter(new Map());
       setCurrentPage(0);
       setPageCount(1);
@@ -760,57 +881,122 @@ const BookReaderInner: React.FC<BookReaderProps> = ({ book, onClose }) => {
     const chapter = chapters[currentChapterIndex];
     if (!chapter || !imageManager) return chapter;
 
-    const parser = new DOMParser();
-    const doc = parser.parseFromString(chapter.content, 'text/html');
-
-    const imgElements = doc.querySelectorAll('img[data-epub-image]');
-    imgElements.forEach((img) => {
-      const imageId = img.getAttribute('data-epub-image');
-      if (imageId) {
-        const imageUrl = imageManager.getImageUrl(imageId);
-        if (imageUrl) {
-          img.setAttribute('src', imageUrl);
-        }
-      }
-    });
-
-    const svgImageElements = doc.querySelectorAll('image[data-epub-image]');
-    svgImageElements.forEach((svgImg) => {
-      const imageId = svgImg.getAttribute('data-epub-image');
-      if (imageId) {
-        const imageUrl = imageManager.getImageUrl(imageId);
-        if (imageUrl) {
-          svgImg.setAttribute('href', imageUrl);
-          svgImg.setAttribute('xlink:href', imageUrl);
-        }
-      }
-    });
-
-    processCodeBlocksInDocument(doc);
-
-    // Mark TOC anchor targets as forced page breaks (translated into paginated columns)
-    const chapterAnchors = chapterAnchorsByChapter.get(currentChapterIndex);
-    if (chapterAnchors && chapterAnchors.length > 0) {
-      const markedBlocks = new Set<Element>();
-      for (const anchor of chapterAnchors) {
-        const target = findAnchorElement(doc.body, anchor);
-        if (!target) continue;
-        const block = findPageBreakBlock(target, doc.body);
-        if (!block || markedBlocks.has(block)) continue;
-        if (!hasContentBefore(doc, doc.body, block)) continue;
-        markedBlocks.add(block);
-        block.classList.add('epub-page-break');
-      }
-    }
-
     return {
       ...chapter,
-      content: doc.body.innerHTML,
+      content: buildHydratedChapterContent(
+        chapter,
+        currentChapterIndex,
+        imageManager,
+        chapterAnchorsByChapter
+      ),
     };
   }, [chapters, currentChapterIndex, imageManager, chapterAnchorsByChapter]);
 
+  // Pre-paginate every chapter into a nested index so page numbers accumulate across chapters
+  useEffect(() => {
+    if (loading || chapters.length === 0 || !imageManager) return;
+    const root = readerRootRef.current;
+    if (!root || pageBox.width <= 0 || pageBox.height <= 0) return;
+
+    let cancelled = false;
+    bookPageIndexRef.current = new Map();
+    totalBookPagesRef.current = 0;
+    setBookPageIndex(new Map());
+
+    const scratch = document.createElement('div');
+    scratch.className = 'chapter-content epub-paged';
+    scratch.setAttribute('aria-hidden', 'true');
+    Object.assign(scratch.style, {
+      position: 'absolute',
+      left: '-99999px',
+      top: '0',
+      visibility: 'hidden',
+      pointerEvents: 'none',
+      width: `${pageBox.width}px`,
+      height: `${pageBox.height}px`,
+      columnWidth: `${pageBox.width}px`,
+      columnGap: `${PAGE_GAP}px`,
+      columnFill: 'auto',
+      fontSize: `${readerSettings.epubFontSize}px`,
+      lineHeight: `${readerSettings.epubLineHeight}`,
+    });
+    scratch.style.setProperty('--epub-page-height', `${pageBox.height}px`);
+    root.appendChild(scratch);
+
+    const buildIndex = async () => {
+      await waitForFontsReady();
+      if (cancelled) return;
+
+      const nextIndex: BookPageIndex = new Map();
+      let startPage = 0;
+      const stride = pageBox.width + PAGE_GAP;
+
+      for (let chapterIdx = 0; chapterIdx < chapters.length; chapterIdx++) {
+        if (cancelled) return;
+        const chapter = chapters[chapterIdx];
+        scratch.innerHTML = buildHydratedChapterContent(
+          chapter,
+          chapterIdx,
+          imageManager,
+          chapterAnchorsByChapter
+        );
+        await waitForImagesInElement(scratch);
+        if (cancelled) return;
+
+        const scrollWidth = Math.max(scratch.scrollWidth, pageBox.width);
+        const pageCount = Math.max(1, Math.ceil((scrollWidth + PAGE_GAP) / stride));
+        const anchorPages = new Map<string, number>();
+        const anchors = chapterAnchorsByChapter.get(chapterIdx) ?? [];
+        for (const anchor of anchors) {
+          const target = findAnchorElement(scratch, anchor);
+          if (!target) continue;
+          const measureEl = target.closest('.epub-page-break') ?? target;
+          anchorPages.set(
+            anchor,
+            getColumnIndexForElement(measureEl, scratch, pageBox.width, PAGE_GAP, pageCount)
+          );
+        }
+
+        nextIndex.set(chapterIdx, { startPage, pageCount, anchorPages });
+        startPage += pageCount;
+
+        if (chapterIdx < chapters.length - 1) {
+          await new Promise<void>((resolve) => setTimeout(resolve, 0));
+        }
+      }
+
+      if (cancelled) return;
+      scratch.innerHTML = '';
+      bookPageIndexRef.current = nextIndex;
+      totalBookPagesRef.current = startPage;
+      setBookPageIndex(nextIndex);
+    };
+
+    void buildIndex();
+
+    return () => {
+      cancelled = true;
+      scratch.remove();
+    };
+  }, [
+    loading,
+    chapters,
+    imageManager,
+    chapterAnchorsByChapter,
+    pageBox.width,
+    pageBox.height,
+    readerSettings.epubFontSize,
+    readerSettings.epubLineHeight,
+    fontRevision,
+  ]);
+
   const getAnchorPageIndex = useCallback(
     (anchor: string): number | null => {
+      const mapped = bookPageIndexRef.current
+        .get(currentChapterIndexRef.current)
+        ?.anchorPages.get(anchor);
+      if (mapped !== undefined) return mapped;
+
       const container = chapterContentRef.current;
       if (!container) return null;
       const target = findAnchorElement(container, anchor);
@@ -875,7 +1061,9 @@ const BookReaderInner: React.FC<BookReaderProps> = ({ book, onClose }) => {
 
     if (pending) {
       pendingPageTargetRef.current = null;
-      if (pending.anchor) {
+      if (typeof pending.pageIndex === 'number') {
+        targetPage = Math.max(0, Math.min(nextCount - 1, Math.floor(pending.pageIndex)));
+      } else if (pending.anchor) {
         const anchorEl = findAnchorElement(contentEl, pending.anchor);
         if (anchorEl) {
           const measureEl = anchorEl.closest('.epub-page-break') ?? anchorEl;
@@ -1019,6 +1207,7 @@ const BookReaderInner: React.FC<BookReaderProps> = ({ book, onClose }) => {
     if (!fonts?.addEventListener) return;
     const handleFontsDone = () => {
       setLayoutTick((tick) => tick + 1);
+      setFontRevision((rev) => rev + 1);
     };
     fonts.addEventListener('loadingdone', handleFontsDone);
     return () => {
@@ -1027,11 +1216,17 @@ const BookReaderInner: React.FC<BookReaderProps> = ({ book, onClose }) => {
   }, []);
 
   const navigateToChapter = useCallback(
-    (targetIndex: number, anchor?: string, options?: { edge?: 'last' }) => {
+    (
+      targetIndex: number,
+      anchor?: string,
+      options?: { edge?: 'last'; pageIndex?: number }
+    ) => {
       if (targetIndex < 0 || targetIndex >= chapters.length) return;
 
       if (targetIndex === currentChapterIndexRef.current) {
-        if (anchor) {
+        if (typeof options?.pageIndex === 'number') {
+          jumpToPage(options.pageIndex);
+        } else if (anchor) {
           jumpToPage(getAnchorPageIndex(anchor) ?? 0);
         } else if (options?.edge === 'last') {
           jumpToPage(Math.max(0, pageCountRef.current - 1));
@@ -1041,18 +1236,66 @@ const BookReaderInner: React.FC<BookReaderProps> = ({ book, onClose }) => {
         return;
       }
 
-      pendingPageTargetRef.current = {
-        anchor: anchor || undefined,
-        pageRatio: anchor ? undefined : options?.edge === 'last' ? 1 : 0,
-      };
+      const targetInfo = bookPageIndexRef.current.get(targetIndex);
+      const mappedAnchorPage =
+        anchor && targetInfo ? targetInfo.anchorPages.get(anchor) : undefined;
+      const pending: PendingPageTarget = {};
+      if (typeof options?.pageIndex === 'number') {
+        pending.pageIndex = options.pageIndex;
+      } else if (anchor) {
+        pending.anchor = anchor;
+      } else if (options?.edge === 'last') {
+        pending.pageRatio = 1;
+      } else {
+        pending.pageRatio = 0;
+      }
+      pendingPageTargetRef.current = pending;
+
+      let initialPage = 0;
+      if (typeof options?.pageIndex === 'number') {
+        initialPage = options.pageIndex;
+      } else if (mappedAnchorPage !== undefined) {
+        initialPage = mappedAnchorPage;
+      } else if (options?.edge === 'last') {
+        initialPage = Math.max(0, (targetInfo?.pageCount ?? 1) - 1);
+      }
+      const initialCount = Math.max(1, targetInfo?.pageCount ?? 1);
+      const clampedInitial = Math.max(0, Math.min(initialCount - 1, Math.floor(initialPage)));
+
       currentChapterIndexRef.current = targetIndex;
-      pageCountRef.current = 1;
-      currentPageRef.current = 0;
+      pageCountRef.current = initialCount;
+      currentPageRef.current = clampedInitial;
       setCurrentChapterIndex(targetIndex);
-      setPageCount(1);
-      setCurrentPage(0);
+      setPageCount(initialCount);
+      setCurrentPage(clampedInitial);
     },
     [chapters.length, getAnchorPageIndex, jumpToPage]
+  );
+
+  const jumpToGlobalPage = useCallback(
+    (globalIndex: number) => {
+      const index = bookPageIndexRef.current;
+      const totalPages = totalBookPagesRef.current;
+      if (index.size === 0 || totalPages <= 0) return;
+      const clamped = Math.max(0, Math.min(totalPages - 1, Math.floor(globalIndex)));
+      let targetChapter = 0;
+      let targetInfo = index.get(0);
+      for (const [chapterIdx, info] of index) {
+        if (clamped >= info.startPage && clamped < info.startPage + info.pageCount) {
+          targetChapter = chapterIdx;
+          targetInfo = info;
+          break;
+        }
+      }
+      if (!targetInfo) return;
+      const localPage = clamped - targetInfo.startPage;
+      if (targetChapter === currentChapterIndexRef.current) {
+        jumpToPage(localPage);
+      } else {
+        navigateToChapter(targetChapter, undefined, { pageIndex: localPage });
+      }
+    },
+    [jumpToPage, navigateToChapter]
   );
 
   const handleTocSelect = useCallback(
@@ -1194,13 +1437,51 @@ const BookReaderInner: React.FC<BookReaderProps> = ({ book, onClose }) => {
     return currentChapter.id;
   }, [currentChapter, tocToChapterMap, currentChapterIndex]);
 
+  const totalBookPages = useMemo(
+    () => getBookTotalPages(bookPageIndex, chapters.length),
+    [bookPageIndex, chapters.length]
+  );
+  const currentChapterPageInfo = bookPageIndex.get(currentChapterIndex);
+  const hasGlobalPagination =
+    totalBookPages > 0 && currentChapterPageInfo !== undefined;
+  const globalPageIndex = hasGlobalPagination
+    ? currentChapterPageInfo.startPage + currentPage
+    : 0;
+  const isAtBookStart = hasGlobalPagination
+    ? globalPageIndex <= 0
+    : currentChapterIndex === 0 && currentPage === 0;
+  const isAtBookEnd = hasGlobalPagination
+    ? globalPageIndex >= totalBookPages - 1
+    : currentChapterIndex === chapters.length - 1 && currentPage >= pageCount - 1;
+
+  useEffect(() => {
+    if (!isRestoredRef.current || bookPageIndex.size === 0) return;
+    const snapshot = buildProgressSnapshot(
+      currentChapterIndexRef.current,
+      currentPageRef.current,
+      pageCountRef.current
+    );
+    if (snapshot) persisterRef.current.schedule(snapshot);
+  }, [bookPageIndex, buildProgressSnapshot]);
+
   const totalProgressPercent = useMemo(() => {
     if (chapters.length === 0) return 0;
+    if (hasGlobalPagination && totalBookPages > 1) {
+      return Math.round((globalPageIndex / (totalBookPages - 1)) * 100);
+    }
     const ratio = pageCount > 1 ? currentPage / (pageCount - 1) : 0;
     return Math.round(
       calculateEpubTotalProgress(currentChapterIndex, chapters.length, ratio)
     );
-  }, [chapters.length, currentChapterIndex, currentPage, pageCount]);
+  }, [
+    chapters.length,
+    currentChapterIndex,
+    currentPage,
+    pageCount,
+    hasGlobalPagination,
+    totalBookPages,
+    globalPageIndex,
+  ]);
 
   // Open antd Image preview (with zoom-from-origin animation) for content images
   const openImagePreview = useCallback((imageEl: Element): boolean => {
@@ -1320,6 +1601,7 @@ const BookReaderInner: React.FC<BookReaderProps> = ({ book, onClose }) => {
 
   return (
     <div
+      ref={readerRootRef}
       className={activeSwatch.isDark ? 'reader-theme-dark' : undefined}
       style={{
         height: '100vh',
@@ -1400,6 +1682,7 @@ const BookReaderInner: React.FC<BookReaderProps> = ({ book, onClose }) => {
             <div style={{ flexShrink: 0 }}>
               <Title
                 level={2}
+                ellipsis={{ tooltip: currentChapter.title }}
                 style={{
                   textAlign: 'center',
                   fontSize: Math.round(readerSettings.epubFontSize * 1.6),
@@ -1595,7 +1878,7 @@ const BookReaderInner: React.FC<BookReaderProps> = ({ book, onClose }) => {
                   shape="circle"
                   icon={<LeftOutlined />}
                   onClick={goToPreviousPage}
-                  disabled={currentChapterIndex === 0 && currentPage === 0}
+                  disabled={isAtBookStart}
                   aria-label={t('reader.previousPage')}
                 />
               </Tooltip>
@@ -1606,7 +1889,8 @@ const BookReaderInner: React.FC<BookReaderProps> = ({ book, onClose }) => {
                 style={{ fontSize: 12, padding: '0 4px', whiteSpace: 'nowrap', cursor: 'pointer' }}
                 onClick={() => setControlWidgetMode('full')}
               >
-                {currentPage + 1}/{pageCount} · {totalProgressPercent}%
+                {hasGlobalPagination ? `${globalPageIndex + 1}/${totalBookPages}` : '…'} ·{' '}
+                {totalProgressPercent}%
               </Text>
 
               <Tooltip title={`${t('reader.nextPage')} (→)`}>
@@ -1616,9 +1900,7 @@ const BookReaderInner: React.FC<BookReaderProps> = ({ book, onClose }) => {
                   shape="circle"
                   icon={<RightOutlined />}
                   onClick={goToNextPage}
-                  disabled={
-                    currentChapterIndex === chapters.length - 1 && currentPage >= pageCount - 1
-                  }
+                  disabled={isAtBookEnd}
                   aria-label={t('reader.nextPage')}
                 />
               </Tooltip>
@@ -1672,7 +1954,12 @@ const BookReaderInner: React.FC<BookReaderProps> = ({ book, onClose }) => {
                   </div>
                   <div className="floating-section-row" style={{ marginTop: 6 }}>
                     <Text type="secondary" style={{ fontSize: 12 }}>
-                      {t('reader.pageProgress', { current: currentPage + 1, total: pageCount })}
+                      {hasGlobalPagination
+                        ? t('reader.pageProgress', {
+                            current: globalPageIndex + 1,
+                            total: totalBookPages,
+                          })
+                        : '…'}
                     </Text>
                   </div>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 4 }}>
@@ -1681,16 +1968,27 @@ const BookReaderInner: React.FC<BookReaderProps> = ({ book, onClose }) => {
                       shape="circle"
                       icon={<LeftOutlined />}
                       onClick={goToPreviousPage}
-                      disabled={currentChapterIndex === 0 && currentPage === 0}
+                      disabled={isAtBookStart}
                       aria-label={t('reader.previousPage')}
                     />
                     <Slider
                       min={1}
-                      max={Math.max(2, pageCount)}
-                      value={currentPage + 1}
-                      onChange={(val) => jumpToPage(val - 1)}
-                      disabled={pageCount <= 1}
-                      tooltip={{ formatter: (val) => `${val} / ${pageCount}` }}
+                      max={Math.max(2, hasGlobalPagination ? totalBookPages : pageCount)}
+                      value={
+                        hasGlobalPagination ? globalPageIndex + 1 : Math.min(currentPage + 1, pageCount)
+                      }
+                      onChange={(val) => {
+                        if (hasGlobalPagination) {
+                          jumpToGlobalPage(val - 1);
+                        } else {
+                          jumpToPage(val - 1);
+                        }
+                      }}
+                      disabled={hasGlobalPagination ? totalBookPages <= 1 : pageCount <= 1}
+                      tooltip={{
+                        formatter: (val) =>
+                          `${val} / ${hasGlobalPagination ? totalBookPages : pageCount}`,
+                      }}
                       style={{ flex: 1, margin: '4px 6px' }}
                     />
                     <Button
@@ -1698,9 +1996,7 @@ const BookReaderInner: React.FC<BookReaderProps> = ({ book, onClose }) => {
                       shape="circle"
                       icon={<RightOutlined />}
                       onClick={goToNextPage}
-                      disabled={
-                        currentChapterIndex === chapters.length - 1 && currentPage >= pageCount - 1
-                      }
+                      disabled={isAtBookEnd}
                       aria-label={t('reader.nextPage')}
                     />
                   </div>
