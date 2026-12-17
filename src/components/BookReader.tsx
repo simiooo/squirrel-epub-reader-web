@@ -251,6 +251,20 @@ function buildChapterAnchors(
   return result;
 }
 
+function getColumnIndexForRect(
+  rect: DOMRect,
+  containerRect: DOMRect,
+  pageWidth: number,
+  gap: number,
+  totalPages: number
+): number {
+  const stride = pageWidth + gap;
+  if (stride <= 0) return 0;
+  const relativeLeft = rect.left - containerRect.left;
+  const index = Math.floor((relativeLeft + pageWidth * 0.5) / stride);
+  return Math.max(0, Math.min(totalPages - 1, index));
+}
+
 function getColumnIndexForElement(
   el: Element,
   container: HTMLElement,
@@ -258,13 +272,19 @@ function getColumnIndexForElement(
   gap: number,
   totalPages: number
 ): number {
-  const stride = pageWidth + gap;
-  if (stride <= 0) return 0;
-  const containerRect = container.getBoundingClientRect();
-  const elRect = el.getBoundingClientRect();
-  const relativeLeft = elRect.left - containerRect.left;
-  const index = Math.floor((relativeLeft + pageWidth * 0.5) / stride);
-  return Math.max(0, Math.min(totalPages - 1, index));
+  return getColumnIndexForRect(
+    el.getBoundingClientRect(),
+    container.getBoundingClientRect(),
+    pageWidth,
+    gap,
+    totalPages
+  );
+}
+
+interface PageStartMarker {
+  kind: 'text' | 'element';
+  node: Text | Element;
+  offset: number;
 }
 
 function findPageStartMarker(
@@ -272,34 +292,147 @@ function findPageStartMarker(
   pageIndex: number,
   pageWidth: number,
   gap: number
-): Element | null {
+): PageStartMarker | null {
   const stride = pageWidth + gap;
   if (stride <= 0) return null;
   const containerRect = container.getBoundingClientRect();
-  const blocks = container.querySelectorAll(
-    'p, li, h1, h2, h3, h4, h5, h6, blockquote, figure, table, pre, div, section'
-  );
-  let best: Element | null = null;
-  let bestTop = Infinity;
+  const columnOf = (rect: DOMRect) =>
+    Math.floor((rect.left - containerRect.left + pageWidth * 0.5) / stride);
+  const isEarlier = (
+    top: number,
+    left: number,
+    current: { top: number; left: number } | null
+  ): boolean =>
+    !current ||
+    top < current.top - 0.5 ||
+    (Math.abs(top - current.top) <= 0.5 && left < current.left - 0.5);
 
-  blocks.forEach((el) => {
-    if (el === container) return;
-    const rects = el.getClientRects();
+  let bestText: { node: Text; top: number; left: number } | null = null;
+  let bestMedia: { element: Element; rectIndex: number; top: number; left: number } | null = null;
+
+  const range = document.createRange();
+  const walker = document.createTreeWalker(container, NodeFilter.SHOW_TEXT);
+  let current = walker.nextNode();
+  while (current) {
+    const node = current as Text;
+    current = walker.nextNode();
+    if (!node.length || !node.textContent?.trim()) continue;
+    if (node.parentElement?.closest('script, style, noscript')) continue;
+
+    range.selectNodeContents(node);
+    const rects = range.getClientRects();
     for (let i = 0; i < rects.length; i++) {
       const rect = rects[i];
       if (rect.width <= 0 || rect.height <= 0) continue;
-      const relativeLeft = rect.left - containerRect.left;
-      const column = Math.floor((relativeLeft + pageWidth * 0.5) / stride);
-      if (column !== pageIndex) continue;
+      if (columnOf(rect) !== pageIndex) continue;
       const top = rect.top - containerRect.top;
-      if (top < bestTop - 0.5) {
-        bestTop = top;
-        best = el;
+      const left = rect.left - containerRect.left;
+      if (isEarlier(top, left, bestText)) {
+        bestText = { node, top, left };
       }
     }
-  });
+  }
 
-  return best;
+  const media = Array.from(container.querySelectorAll('img, svg, hr, video, canvas, math'));
+  for (const element of media) {
+    const rects = element.getClientRects();
+    for (let i = 0; i < rects.length; i++) {
+      const rect = rects[i];
+      if (rect.width <= 0 || rect.height <= 0) continue;
+      if (columnOf(rect) !== pageIndex) continue;
+      const top = rect.top - containerRect.top;
+      const left = rect.left - containerRect.left;
+      if (isEarlier(top, left, bestMedia)) {
+        bestMedia = { element, rectIndex: i, top, left };
+      }
+    }
+  }
+
+  const preferText =
+    bestText !== null && (!bestMedia || isEarlier(bestText.top, bestText.left, bestMedia));
+  if (preferText && bestText) {
+    const node = bestText.node;
+    const lastIndex = node.length - 1;
+    const columnAt = (offset: number): number => {
+      range.setStart(node, offset);
+      range.setEnd(node, offset + 1);
+      const rect = range.getBoundingClientRect();
+      if (rect.width === 0 && rect.height === 0) {
+        const rects = range.getClientRects();
+        if (rects.length > 0) return columnOf(rects[0]);
+      }
+      return columnOf(rect);
+    };
+
+    let lo = 0;
+    let hi = lastIndex;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (columnAt(mid) >= pageIndex) {
+        hi = mid;
+      } else {
+        lo = mid + 1;
+      }
+    }
+    let offset = lo;
+    if (columnAt(offset) !== pageIndex) {
+      for (let delta = 1; delta <= 16; delta++) {
+        const forward = offset + delta;
+        if (forward <= lastIndex && columnAt(forward) === pageIndex) {
+          offset = forward;
+          break;
+        }
+        const backward = offset - delta;
+        if (backward >= 0 && columnAt(backward) === pageIndex) {
+          offset = backward;
+          break;
+        }
+      }
+    }
+    return { kind: 'text', node, offset };
+  }
+
+  if (bestMedia) {
+    return { kind: 'element', node: bestMedia.element, offset: bestMedia.rectIndex };
+  }
+
+  return null;
+}
+
+function getColumnIndexForMarker(
+  marker: PageStartMarker,
+  container: HTMLElement,
+  pageWidth: number,
+  gap: number,
+  totalPages: number
+): number | null {
+  if (!container.contains(marker.node)) return null;
+  const containerRect = container.getBoundingClientRect();
+
+  if (marker.kind === 'text') {
+    const node = marker.node as Text;
+    if (!node.length) return 0;
+    const offset = Math.max(0, Math.min(marker.offset, node.length - 1));
+    const range = document.createRange();
+    range.setStart(node, offset);
+    range.setEnd(node, offset + 1);
+    const rect = range.getBoundingClientRect();
+    if (rect.width === 0 && rect.height === 0) {
+      const rects = range.getClientRects();
+      if (rects.length > 0) {
+        return getColumnIndexForRect(rects[0], containerRect, pageWidth, gap, totalPages);
+      }
+      return null;
+    }
+    return getColumnIndexForRect(rect, containerRect, pageWidth, gap, totalPages);
+  }
+
+  const element = marker.node as Element;
+  const rects = element.getClientRects();
+  const rect =
+    rects[Math.max(0, Math.min(marker.offset, rects.length - 1))] ??
+    element.getBoundingClientRect();
+  return getColumnIndexForRect(rect, containerRect, pageWidth, gap, totalPages);
 }
 
 const { Title, Text } = Typography;
@@ -397,7 +530,7 @@ const BookReaderInner: React.FC<BookReaderProps> = ({ book, onClose }) => {
   const chapterContentRef = useRef<HTMLDivElement>(null);
   const isRestoredRef = useRef(false);
   const pendingPageTargetRef = useRef<PendingPageTarget | null>(null);
-  const readingMarkerRef = useRef<Element | null>(null);
+  const readingMarkerRef = useRef<PageStartMarker | null>(null);
   const pageCountRef = useRef(1);
   const currentPageRef = useRef(0);
   const chaptersRef = useRef<ParsedChapter[]>([]);
@@ -761,14 +894,20 @@ const BookReaderInner: React.FC<BookReaderProps> = ({ book, onClose }) => {
       } else {
         targetPage = 0;
       }
-    } else if (readingMarkerRef.current && contentEl.contains(readingMarkerRef.current)) {
-      targetPage = getColumnIndexForElement(
+    } else if (readingMarkerRef.current) {
+      const markerPage = getColumnIndexForMarker(
         readingMarkerRef.current,
         contentEl,
         pageBox.width,
         PAGE_GAP,
         nextCount
       );
+      if (markerPage !== null) {
+        targetPage = markerPage;
+      } else if (nextCount !== prevCount) {
+        const ratio = prevCount > 1 ? prevPage / (prevCount - 1) : 0;
+        targetPage = nextCount > 1 ? Math.round(ratio * (nextCount - 1)) : 0;
+      }
     } else if (nextCount !== prevCount) {
       const ratio = prevCount > 1 ? prevPage / (prevCount - 1) : 0;
       targetPage = nextCount > 1 ? Math.round(ratio * (nextCount - 1)) : 0;
