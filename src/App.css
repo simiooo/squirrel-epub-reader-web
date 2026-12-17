@@ -472,6 +472,17 @@
   border-radius: var(--antd-border-radius, 4px);
 }
 
+.chapter-content img[src],
+.chapter-content svg image {
+  cursor: zoom-in;
+}
+
+.chapter-content pre img,
+.chapter-content .inlinemediaobject img,
+.chapter-content img[data-epub-missing-image] {
+  cursor: default;
+}
+
 .chapter-content figure {
   margin: var(--antd-margin-lg, 1.5em) 0;
   text-align: center;

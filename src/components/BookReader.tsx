@@ -12,6 +12,7 @@ import {
   Segmented,
   Tooltip,
   theme,
+  Image,
 } from 'antd';
 import {
   LeftOutlined,
@@ -54,6 +55,58 @@ import type { Book, ParsedChapter, ReadingProgress, Chapter } from '../types';
 const isExternalUrl = (href: string): boolean => {
   return /^(?:https?:|mailto:|ftp:|tel:)/i.test(href);
 };
+
+const IMAGE_FILE_HREF_RE = /\.(?:avif|bmp|gif|jpe?g|png|svg|webp)(?:[?#].*)?$/i;
+
+interface PreviewableContentImage {
+  el: Element;
+  src: string;
+  alt?: string;
+}
+
+function collectPreviewableImages(container: HTMLElement): PreviewableContentImage[] {
+  const candidates: Element[] = [];
+  container.querySelectorAll('img[src]').forEach((el) => {
+    if (el.hasAttribute('data-epub-missing-image')) return;
+    if (el.closest('pre, .inlinemediaobject')) return;
+    candidates.push(el);
+  });
+  container.querySelectorAll('svg image').forEach((el) => {
+    if (el.closest('pre, .inlinemediaobject')) return;
+    if (el.getAttribute('href') || el.getAttribute('xlink:href')) {
+      candidates.push(el);
+    }
+  });
+
+  candidates.sort((a, b) => {
+    const pos = a.compareDocumentPosition(b);
+    if (pos & Node.DOCUMENT_POSITION_FOLLOWING) return -1;
+    if (pos & Node.DOCUMENT_POSITION_PRECEDING) return 1;
+    return 0;
+  });
+
+  return candidates.flatMap((el) => {
+    if (el.tagName.toLowerCase() === 'image') {
+      const src = el.getAttribute('href') || el.getAttribute('xlink:href');
+      if (!src) return [];
+      const alt =
+        el.closest('figure')?.querySelector('figcaption')?.textContent?.trim() || undefined;
+      return [{ el, src, alt }];
+    }
+    const img = el as HTMLImageElement;
+    const src = img.currentSrc || img.getAttribute('src');
+    if (!src) return [];
+    return [{ el, src, alt: img.alt || undefined }];
+  });
+}
+
+interface ImagePreviewState {
+  open: boolean;
+  items: { src: string; alt?: string }[];
+  current: number;
+  originX: number;
+  originY: number;
+}
 
 function findAnchorElement(container: HTMLElement | null, anchor: string): Element | null {
   if (!container || !anchor) return null;
@@ -162,6 +215,7 @@ const BookReaderInner: React.FC<BookReaderProps> = ({ book, onClose }) => {
   const [tocToChapterMap, setTocToChapterMap] = useState<Map<string, number>>(new Map());
   const [scrubIndex, setScrubIndex] = useState<number | null>(null);
   const [activeWidget, setActiveWidget] = useState<'toc' | 'control'>('control');
+  const [imagePreview, setImagePreview] = useState<ImagePreviewState | null>(null);
 
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const chapterContentRef = useRef<HTMLDivElement>(null);
@@ -674,6 +728,8 @@ const BookReaderInner: React.FC<BookReaderProps> = ({ book, onClose }) => {
   // Keyboard shortcuts: Left/Right chapter nav, [ toggle TOC, Escape step down full panels
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
+      if (imagePreview?.open) return;
+
       const target = e.target as HTMLElement | null;
       if (
         target &&
@@ -710,6 +766,7 @@ const BookReaderInner: React.FC<BookReaderProps> = ({ book, onClose }) => {
     readerSettings.controlWidget.mode,
     setTocWidgetMode,
     setControlWidgetMode,
+    imagePreview?.open,
   ]);
 
   const handleClose = useCallback(async () => {
@@ -738,14 +795,51 @@ const BookReaderInner: React.FC<BookReaderProps> = ({ book, onClose }) => {
     );
   }, [chapters.length, currentChapterIndex, chapterScrollRatio]);
 
+  // Open antd Image preview (with zoom-from-origin animation) for content images
+  const openImagePreview = useCallback((imageEl: Element): boolean => {
+    const container = chapterContentRef.current;
+    if (!container) return false;
+
+    const candidates = collectPreviewableImages(container);
+    const current = candidates.findIndex(({ el }) => el === imageEl);
+    if (current < 0) return false;
+
+    const rect = imageEl.getBoundingClientRect();
+    setImagePreview({
+      open: true,
+      items: candidates.map(({ src, alt }) => ({ src, alt })),
+      current,
+      originX: rect.left + rect.width / 2,
+      originY: rect.top + rect.height / 2,
+    });
+    return true;
+  }, []);
+
   // Handle internal & external links within chapter content
   const handleContentClick = useCallback(
     (event: React.MouseEvent<HTMLDivElement>) => {
-      const target = event.target as HTMLElement;
+      const target = event.target as Element;
       const anchor = target.closest('a');
+      const rawHref = anchor?.getAttribute('href')?.trim();
+      const imageEl = target.closest('img, svg image');
+
+      if (imageEl) {
+        const isLinked = !!anchor && !!rawHref;
+        const linkTargetsImage =
+          isLinked &&
+          (IMAGE_FILE_HREF_RE.test(rawHref) ||
+            IMAGE_FILE_HREF_RE.test(anchor?.getAttribute('data-epub-href')?.trim() || ''));
+
+        if (!isLinked || linkTargetsImage) {
+          if (openImagePreview(imageEl)) {
+            event.preventDefault();
+            return;
+          }
+        }
+      }
+
       if (!anchor) return;
 
-      const rawHref = anchor.getAttribute('href')?.trim();
       if (!rawHref) return;
 
       if (isExternalUrl(rawHref)) {
@@ -801,7 +895,7 @@ const BookReaderInner: React.FC<BookReaderProps> = ({ book, onClose }) => {
         message.warning(t('reader.chapterNotFound'));
       }
     },
-    [chapters, currentChapter, currentChapterIndex, navigateToChapter, t]
+    [chapters, currentChapter, currentChapterIndex, navigateToChapter, openImagePreview, t]
   );
 
   if (loadError) {
@@ -834,6 +928,34 @@ const BookReaderInner: React.FC<BookReaderProps> = ({ book, onClose }) => {
       }}
     >
       <GestureOverlay />
+
+      {imagePreview && (
+        <Image.PreviewGroup
+          items={imagePreview.items}
+          styles={{
+            popup: {
+              body: {
+                transformOrigin: `${imagePreview.originX}px ${imagePreview.originY}px`,
+              },
+            },
+          }}
+          preview={{
+            open: imagePreview.open,
+            current: imagePreview.current,
+            onChange: (current) => {
+              setImagePreview((prev) => (prev ? { ...prev, current } : prev));
+            },
+            onOpenChange: (open) => {
+              setImagePreview((prev) => (prev ? { ...prev, open } : prev));
+            },
+            afterOpenChange: (open) => {
+              if (!open) {
+                setImagePreview((prev) => (prev && !prev.open ? null : prev));
+              }
+            },
+          }}
+        />
+      )}
 
       {/* Full-Viewport Reading Canvas (ALWAYS 100vw x 100vh, floating widgets render above it) */}
       <main
